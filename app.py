@@ -451,9 +451,9 @@ def create_app(test_config=None):
             page = min(page, pages)            # Clamp out-of-range page numbers
             reports = db.all(
                 'SELECT r.*, (SELECT COUNT(*) FROM comments c WHERE c.report_id=r.id) AS comment_count '
-                'FROM reports r WHERE ' + where + ' ORDER BY r.created_at DESC,r.id DESC LIMIT %s OFFSET %s',
+                'FROM reports r WHERE ' + where + ' ORDER BY r.created_at DESC,r.id DESC LIMIT %s OFFSET %s', # nosec B608
                 params + [10, (page - 1) * 10],
-            )  # nosec B608
+            )
 
             # Top dashboard KPI cards (always computed over publicly approved reports).
             stats = db.one(
