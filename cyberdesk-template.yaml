@@ -482,7 +482,7 @@ Resources:
             # shellcheck source=/dev/null
             . /etc/cyberdesk/config
 
-            # Note: `${!1:-}` escapes CloudFormation's `!Sub` so bash sees `${1:-}`.
+            # Note: the leading `!` escapes CloudFormation's `!Sub` so bash gets the positional arg fallback.
             TAG="${!1:-}"
             if [ -z "$TAG" ]; then
               TAG=$(aws ssm get-parameter --region "$REGION" --name "$TAG_PARAM" --query Parameter.Value --output text 2>/dev/null || true)
