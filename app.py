@@ -119,6 +119,58 @@ def database():
 # 2. SCHEMA INITIALIZATION & DEMO SEEDING
 # ==============================================================================
 
+def split_sql_statements(schema):
+    """Split SQL on semicolons outside comments and quoted strings."""
+    statements = []
+    start = 0
+    i = 0
+    state = 'normal'
+
+    while i < len(schema):
+        char = schema[i]
+        next_char = schema[i + 1] if i + 1 < len(schema) else ''
+
+        if state == 'line_comment':
+            if char == '\n':
+                state = 'normal'
+        elif state == 'block_comment':
+            if char == '*' and next_char == '/':
+                i += 1
+                state = 'normal'
+        elif state == 'single_quote':
+            if char == "'" and next_char == "'":
+                i += 1
+            elif char == "'":
+                state = 'normal'
+        elif state == 'double_quote':
+            if char == '"' and next_char == '"':
+                i += 1
+            elif char == '"':
+                state = 'normal'
+        elif char == '-' and next_char == '-':
+            i += 1
+            state = 'line_comment'
+        elif char == '/' and next_char == '*':
+            i += 1
+            state = 'block_comment'
+        elif char == "'":
+            state = 'single_quote'
+        elif char == '"':
+            state = 'double_quote'
+        elif char == ';':
+            statement = schema[start:i].strip()
+            if statement:
+                statements.append(statement)
+            start = i + 1
+
+        i += 1
+
+    statement = schema[start:].strip()
+    if statement:
+        statements.append(statement)
+    return statements
+
+
 def init_db():
     """Idempotently create or upgrade all database tables from `init.sql`.
 
@@ -141,9 +193,8 @@ def init_db():
         if db.local:
             # Translate PostgreSQL auto-increment syntax to SQLite syntax.
             schema = schema.replace('SERIAL PRIMARY KEY', 'INTEGER PRIMARY KEY AUTOINCREMENT')
-        for statement in schema.split(';'):
-            if statement.strip():
-                db.execute(statement)
+        for statement in split_sql_statements(schema):
+            db.execute(statement)
 
         # LEGACY PASSWORD MIGRATION: If any old database row still has a plaintext
         # password (missing Werkzeug's `scrypt:` or `pbkdf2:` prefix), hash it in place.

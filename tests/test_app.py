@@ -7,7 +7,7 @@ from werkzeug.security import check_password_hash
 
 os.environ.setdefault('APP_DB','sqlite')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from app import create_app,database,init_db,seed_demo
+from app import create_app,database,init_db,seed_demo,split_sql_statements
 
 
 @pytest.fixture
@@ -255,3 +255,18 @@ def test_idempotent_database_init(app):
         with database() as db:
             assert db.one('SELECT COUNT(*) AS n FROM users')['n']==2
             assert db.one('SELECT COUNT(*) AS n FROM reports')['n']==4
+
+
+def test_split_sql_statements_ignores_comment_and_string_semicolons():
+    schema = """
+        -- comment with ; semicolon
+        CREATE TABLE sample (value TEXT DEFAULT 'one;two');
+        /* block comment; too */
+        INSERT INTO sample VALUES ("three;four");
+    """
+    statements = split_sql_statements(schema)
+    assert len(statements) == 2
+    assert "comment with ; semicolon" in statements[0]
+    assert "CREATE TABLE sample (value TEXT DEFAULT 'one;two')" in statements[0]
+    assert "block comment; too" in statements[1]
+    assert 'INSERT INTO sample VALUES ("three;four")' in statements[1]

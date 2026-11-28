@@ -6,9 +6,8 @@
 -- Every statement uses `IF NOT EXISTS` so it is 100% idempotent and safe to run
 -- on every container startup without wiping existing data.
 --
--- IMPORTANT PARSER NOTE:
---   app.py splits this file on semicolons. Never place a semicolon
---   inside a SQL comment here, or it will break the statement splitter.
+-- The application parser safely separates statements while ignoring semicolons
+-- in comments and quoted strings.
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
