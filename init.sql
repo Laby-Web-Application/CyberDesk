@@ -7,7 +7,7 @@
 -- on every container startup without wiping existing data.
 --
 -- IMPORTANT PARSER NOTE:
---   app.py splits this file using `schema.split(';')`. Never place a semicolon
+--   app.py splits this file on semicolons. Never place a semicolon
 --   inside a SQL comment here, or it will break the statement splitter.
 -- ==============================================================================
 
