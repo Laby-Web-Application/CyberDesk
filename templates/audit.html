@@ -1,2 +1,67 @@
-{% extends 'base.html' %}{% block title %}Dziennik zdarzeń{% endblock %}{% block breadcrumb %}Dziennik zdarzeń{% endblock %}
-{% block content %}<div class="page-heading"><div><div class="eyebrow">ADMINISTRACJA</div><h1>Dziennik zdarzeń</h1><p>Ostatnie 100 zmian dotyczących zgłoszeń i komentarzy.</p></div></div><section class="panel"><div class="table-scroll"><table class="reports-table audit-table"><thead><tr><th>Data</th><th>Użytkownik</th><th>Zdarzenie</th><th>Zgłoszenie</th><th>Szczegóły</th></tr></thead><tbody>{% for e in events %}<tr><td>{{ e.created_at|shortdate }}</td><td>{{ e.actor }}</td><td>{{ e.event }}</td><td>{{ 'CD-%03d'|format(e.report_id) if e.report_id else '—' }}</td><td>{{ e.detail or '—' }}</td></tr>{% else %}<tr><td colspan="5"><div class="empty-state">{{ icon('activity') }}<h3>Brak zdarzeń</h3><p>Nowe działania pojawią się tutaj automatycznie.</p></div></td></tr>{% endfor %}</tbody></table></div></section>{% endblock %}
+{# =============================================================================
+   CyberDesk Admin Audit Log (templates/audit.html)
+   Used by: ALL environments
+
+   Rendered by: `audit_log()` in app.py (`/admin/audit`, protected by `@admin_required`)
+   Displays the 100 most recent entries from `audit_events` (newest first).
+
+   Design Note:
+     Notice `e.report_id` is rendered as plain text (`CD-007`) rather than a
+     clickable link—because deleted reports are still preserved in `audit_events`
+     (no foreign key constraint), linking to them would lead to 404 pages.
+   ============================================================================= #}
+
+{% extends 'base.html' %}
+
+{% block title %}Dziennik zdarzeń{% endblock %}
+{% block breadcrumb %}Dziennik zdarzeń{% endblock %}
+
+{% block content %}
+  <div class="page-heading">
+    <div>
+      <div class="eyebrow">ADMINISTRACJA</div>
+      <h1>Dziennik zdarzeń</h1>
+      <p>Ostatnie 100 zmian dotyczących zgłoszeń i komentarzy.</p>
+    </div>
+  </div>
+
+  <section class="panel">
+    <div class="table-scroll">
+      <table class="reports-table audit-table">
+        <thead>
+          <tr>
+            <th>Data</th>
+            <th>Użytkownik</th>
+            <th>Zdarzenie</th>
+            <th>Zgłoszenie</th>
+            <th>Szczegóły</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for e in events %}
+            <tr>
+              {# `shortdate` converts UTC timestamps to Europe/Warsaw local time. #}
+              <td>{{ e.created_at|shortdate }}</td>
+              <td>{{ e.actor }}</td>
+              <td>{{ e.event }}</td>
+              {# Zero-pad report ID if present; otherwise show an em-dash. #}
+              <td>{{ 'CD-%03d'|format(e.report_id) if e.report_id else '—' }}</td>
+              <td>{{ e.detail or '—' }}</td>
+            </tr>
+          {% else %}
+            {# Fallback shown when the audit_events table is empty. #}
+            <tr>
+              <td colspan="5">
+                <div class="empty-state">
+                  {{ icon('activity') }}
+                  <h3>Brak zdarzeń</h3>
+                  <p>Nowe działania pojawią się tutaj automatycznie.</p>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

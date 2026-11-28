@@ -1,18 +1,34 @@
+# ==============================================================================
+# CyberDesk Main Production Stack (cyberdesk-template.yaml — Part 1 of 2)
+# Used by: AWS CLOUD ONLY (deployed by `.github/workflows/deploy.yml`)
+#
+# 3-Tier Network Architecture:
+#   - Tier 1 (Public)  : PubSubnetA/B  -> ALB (HTTPS 443 / HTTP 80->443) + NAT Gateway
+#   - Tier 2 (Private) : AppSubnetA/B  -> EC2 Auto Scaling Group (outbound via NAT only)
+#   - Tier 3 (Isolated): DBSubnetA/B   -> RDS PostgreSQL 15 Multi-AZ (no internet route)
+# ==============================================================================
+
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   CyberDesk - trojwarstwowa architektura AWS (ALB + ASG + RDS Multi-AZ).
   Aplikacja jest dostarczana jako obraz z ECR i wdrazana przez pipeline CI/CD (SSM Run Command).
   Wdrazany przez GitHub Actions (.github/workflows/deploy.yml) z rola wykonawcza CloudFormation.
 
+# ------------------------------------------------------------------------------
+# 1. PARAMETERS
+# ------------------------------------------------------------------------------
 Parameters:
   HostedZoneId:
     Type: String
+    # Route 53 Hosted Zone IDs always start with 'Z' followed by uppercase alphanumerics.
     AllowedPattern: '^Z[A-Z0-9]+$'
     Description: ID strefy Route 53 dla cyberdesk.com.pl (Route 53 -> Hosted zones)
   DomainName:
     Type: String
     Default: app.cyberdesk.com.pl
     Description: Pelna nazwa subdomeny dla aplikacji
+  # Dynamically resolves to the newest patched Amazon Linux 2023 AMI at deploy time
+  # so we never hardcode stale AMI IDs that vary by AWS region.
   LatestAmiId:
     Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
     Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64'
@@ -45,11 +61,15 @@ Parameters:
     Description: Multi-AZ dla RDS (wymaganie L3); 'false' obniza koszt podczas testow
 
 Resources:
-  # --- SIEC VPC I BRAMY ---
+  # ----------------------------------------------------------------------------
+  # 2. VPC & INTERNET GATEWAY
+  # ----------------------------------------------------------------------------
   VPC:
     Type: AWS::EC2::VPC
     Properties:
       CidrBlock: 10.0.0.0/16
+      # Both DNS flags are required so private EC2 instances can resolve RDS endpoints
+      # and AWS APIs (ECR, Secrets Manager, SSM).
       EnableDnsSupport: true
       EnableDnsHostnames: true
 
@@ -61,7 +81,10 @@ Resources:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref IGW
 
-  # --- PODSIECI: TIER 1 (Public), TIER 2 (App), TIER 3 (DB) ---
+  # ----------------------------------------------------------------------------
+  # 3. SUBNETS ACROSS 2 AVAILABILITY ZONES (High Availability)
+  # ----------------------------------------------------------------------------
+  # Tier 1: Public subnets (ALB & NAT Gateway)
   PubSubnetA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -78,6 +101,7 @@ Resources:
       AvailabilityZone: !Select [1, !GetAZs '']
       MapPublicIpOnLaunch: true
 
+  # Tier 2: Private app subnets (EC2 instances — no public IPs)
   AppSubnetA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -92,6 +116,7 @@ Resources:
       CidrBlock: 10.0.12.0/24
       AvailabilityZone: !Select [1, !GetAZs '']
 
+  # Tier 3: Isolated database subnets (RDS Multi-AZ — no internet/NAT route at all)
   DBSubnetA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -106,7 +131,12 @@ Resources:
       CidrBlock: 10.0.22.0/24
       AvailabilityZone: !Select [1, !GetAZs '']
 
-  # --- NAT GATEWAY I ROUTING ---
+  # ----------------------------------------------------------------------------
+  # 4. NAT GATEWAY & ROUTE TABLES
+  # ----------------------------------------------------------------------------
+  # Single NAT Gateway in PubSubnetA lets private EC2 instances pull Docker images
+  # from ECR, install updates, and talk to SSM/Secrets Manager without exposing them
+  # to inbound internet traffic.
   NatEIP:
     Type: AWS::EC2::EIP
     DependsOn: VPCGatewayAttachment
@@ -119,6 +149,7 @@ Resources:
       AllocationId: !GetAtt NatEIP.AllocationId
       SubnetId: !Ref PubSubnetA
 
+  # Public Route Table -> routes 0.0.0.0/0 directly to Internet Gateway
   PublicRT:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -141,6 +172,7 @@ Resources:
       SubnetId: !Ref PubSubnetB
       RouteTableId: !Ref PublicRT
 
+  # Private Route Table -> routes 0.0.0.0/0 through NAT Gateway (outbound only)
   PrivateRT:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -161,8 +193,13 @@ Resources:
     Properties:
       SubnetId: !Ref AppSubnetB
       RouteTableId: !Ref PrivateRT
+  # Note: DBSubnetA and DBSubnetB are intentionally NOT associated with PublicRT
+  # or PrivateRT; they use the VPC main route table (local 10.0.0.0/16 traffic only).
 
-  # --- SECURITY GROUPS ---
+  # ----------------------------------------------------------------------------
+  # 5. SECURITY GROUPS (Strict Tier-to-Tier Chaining, No Port 22 / SSH)
+  # ----------------------------------------------------------------------------
+  # Internet -> ALB (443 HTTPS + 80 HTTP redirect only)
   ALBSG:
     Type: AWS::EC2::SecurityGroup
     Metadata:
@@ -185,6 +222,7 @@ Resources:
           ToPort: 80
           CidrIp: 0.0.0.0/0
 
+  # ALB -> EC2 (Port 5000 ONLY from ALBSG; no SSH port 22 anywhere)
   AppSG:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -197,6 +235,7 @@ Resources:
           ToPort: 5000
           SourceSecurityGroupId: !Ref ALBSG
 
+  # EC2 -> RDS (Port 5432 ONLY from AppSG)
   DBSG:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -209,7 +248,9 @@ Resources:
           ToPort: 5432
           SourceSecurityGroupId: !Ref AppSG
 
-  # --- TIER 1: APPLICATION LOAD BALANCER ---
+  # ----------------------------------------------------------------------------
+  # 6. TIER 1: APPLICATION LOAD BALANCER (TLS Termination + Health Checks)
+  # ----------------------------------------------------------------------------
   ALB:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Metadata:
@@ -221,6 +262,7 @@ Resources:
       Subnets: [!Ref PubSubnetA, !Ref PubSubnetB]
       SecurityGroups: [!Ref ALBSG]
       LoadBalancerAttributes:
+        # Drops malformed HTTP headers at the edge (HTTP request smuggling defense).
         - Key: routing.http.drop_invalid_header_fields.enabled
           Value: 'true'
 
@@ -230,6 +272,7 @@ Resources:
       VpcId: !Ref VPC
       Port: 5000
       Protocol: HTTP
+      # Polls Flask's `/health` endpoint every 15s (which verifies RDS `SELECT 1`).
       HealthCheckPath: /health
       HealthCheckPort: '5000'
       HealthCheckIntervalSeconds: 15
@@ -238,9 +281,11 @@ Resources:
       Matcher:
         HttpCode: '200'
       TargetGroupAttributes:
+        # Shortens connection draining from default 300s to 30s for faster rollouts.
         - Key: deregistration_delay.timeout_seconds
           Value: '30'
 
+  # Primary HTTPS listener: enforces modern TLS 1.2/1.3 ciphers only.
   HTTPSListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Properties:
@@ -254,6 +299,7 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
 
+  # Forces all plaintext HTTP traffic onto HTTPS via permanent 301 redirect.
   HTTPRedirectListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Properties:
@@ -267,7 +313,10 @@ Resources:
             Port: '443'
             StatusCode: HTTP_301
 
-  # --- SEKRETY (Secrets Manager) - zadnych hasel w kodzie ani w parametrach ---
+  # ----------------------------------------------------------------------------
+  # 7. SECRETS MANAGER (Auto-Generated Credentials — Zero Hardcoded Passwords)
+  # ----------------------------------------------------------------------------
+  # 1) Schema owner / RDS master credentials (used ONLY by bootstrap_db.py at boot)
   DbAdminSecret:
     Type: AWS::SecretsManager::Secret
     Metadata:
@@ -283,6 +332,7 @@ Resources:
         PasswordLength: 32
         ExcludePunctuation: true
 
+  # 2) Restricted runtime credentials (used by Gunicorn/Flask for DML-only queries)
   DbAppSecret:
     Type: AWS::SecretsManager::Secret
     Metadata:
@@ -298,6 +348,7 @@ Resources:
         PasswordLength: 32
         ExcludePunctuation: true
 
+  # 3) Shared Flask session signing key (identical across all EC2 instances behind ALB)
   FlaskSecret:
     Type: AWS::SecretsManager::Secret
     Metadata:
@@ -312,8 +363,14 @@ Resources:
         GenerateStringKey: secret_key
         PasswordLength: 64
         ExcludePunctuation: true
+# ==============================================================================
+# CyberDesk Main Production Stack (cyberdesk-template.yaml — Part 2 of 2)
+# Used by: AWS CLOUD ONLY (deployed by `.github/workflows/deploy.yml`)
+# ==============================================================================
 
-  # --- IAM DLA INSTANCJI EC2 (least privilege) ---
+  # ----------------------------------------------------------------------------
+  # 8. EC2 INSTANCE IAM ROLE (Least Privilege — Zero SSH / Zero Static Keys)
+  # ----------------------------------------------------------------------------
   InstanceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -325,17 +382,20 @@ Resources:
               Service: ec2.amazonaws.com
             Action: sts:AssumeRole
       ManagedPolicyArns:
-        # Agent SSM: zdalne wdrozenia (Run Command) bez SSH i bez otwierania portu 22
+        # Enables AWS Systems Manager (SSM) Agent so `infra/rollout.sh` can run
+        # deployments remotely without opening SSH port 22 or managing SSH keys.
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
       Policies:
         - PolicyName: cyberdesk-runtime
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              # Required for `aws ecr get-login-password` (cannot be resource-scoped).
               - Sid: EcrLogin
                 Effect: Allow
                 Action: ecr:GetAuthorizationToken
                 Resource: '*'
+              # Read-only pull access restricted strictly to the `cyberdesk` ECR repo.
               - Sid: EcrPullOnlyAppRepo
                 Effect: Allow
                 Action:
@@ -343,10 +403,13 @@ Resources:
                   - ecr:GetDownloadUrlForLayer
                   - ecr:BatchCheckLayerAvailability
                 Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepositoryName}
+              # Read-only access restricted strictly to this stack's 3 Secrets Manager secrets.
               - Sid: ReadOnlyOwnSecrets
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: [!Ref DbAdminSecret, !Ref DbAppSecret, !Ref FlaskSecret]
+              # Read-only access to `/cyberdesk/image-tag` so new Auto Scaling nodes
+              # know which Docker image tag to boot automatically.
               - Sid: ReadImageTag
                 Effect: Allow
                 Action: ssm:GetParameter
@@ -357,7 +420,9 @@ Resources:
     Properties:
       Roles: [!Ref InstanceRole]
 
-  # --- TIER 2: AUTO SCALING GROUP (EC2 + Docker) ---
+  # ----------------------------------------------------------------------------
+  # 9. TIER 2: EC2 LAUNCH TEMPLATE & EMBEDDED DEPLOY SCRIPT
+  # ----------------------------------------------------------------------------
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
     Properties:
@@ -367,10 +432,14 @@ Resources:
         SecurityGroupIds: [!Ref AppSG]
         IamInstanceProfile:
           Arn: !GetAtt InstanceProfile.Arn
+        # Instance Metadata Hardening (SSRF Defense):
+        # - HttpTokens: required -> forces IMDSv2 (requires a PUT session token).
+        # - HttpPutResponseHopLimit: 1 -> blocks Docker containers (which add 1
+        #   network hop via the bridge) from reaching the EC2 metadata service at all.
         MetadataOptions:
-          HttpTokens: required          # IMDSv2 - ochrona przed SSRF -> kradzieza poswiadczen
+          HttpTokens: required
           HttpEndpoint: enabled
-          HttpPutResponseHopLimit: 1    # kontenery nie siegaja do metadanych instancji
+          HttpPutResponseHopLimit: 1
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs:
@@ -378,6 +447,7 @@ Resources:
               VolumeType: gp3
               Encrypted: true
               DeleteOnTermination: true
+        # Cloud-init UserData runs once as root when a new EC2 instance first boots.
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
@@ -386,7 +456,9 @@ Resources:
             systemctl enable --now docker
             install -d -m 700 /etc/cyberdesk
 
-            # Konfiguracja bez sekretow; sekrety sa pobierane z Secrets Manager przy kazdym wdrozeniu
+            # Non-secret runtime config written at boot.
+            # Actual passwords are NEVER baked into UserData; they are fetched
+            # fresh from AWS Secrets Manager during every deployment.
             cat > /etc/cyberdesk/config <<'CONF'
             REGION=${AWS::Region}
             ACCOUNT=${AWS::AccountId}
@@ -400,29 +472,47 @@ Resources:
             CONF
             chmod 600 /etc/cyberdesk/config
 
-            # Skrypt wdrozeniowy: wywoluje go pipeline przez SSM Run Command, oraz kazda nowa instancja przy starcie
+            # Local deployment script invoked by:
+            #   1. `infra/rollout.sh` via SSM Run Command (passing `<commit-sha>`).
+            #   2. This UserData script on fresh Auto Scaling boots (no arg -> reads SSM).
             cat > /usr/local/bin/cyberdesk-deploy.sh <<'DEPLOY'
             #!/bin/bash
             # Uzycie: cyberdesk-deploy.sh [tag]   (bez tagu: aktualny tag z SSM Parameter Store)
             set -euo pipefail
             # shellcheck source=/dev/null
             . /etc/cyberdesk/config
+
+            # Note: the leading `!` escapes CloudFormation's `!Sub` so bash gets the positional arg fallback.
             TAG="${!1:-}"
             if [ -z "$TAG" ]; then
               TAG=$(aws ssm get-parameter --region "$REGION" --name "$TAG_PARAM" --query Parameter.Value --output text 2>/dev/null || true)
             fi
             if [ -z "$TAG" ] || [ "$TAG" = "None" ]; then echo "Brak opublikowanego obrazu - pomijam"; exit 0; fi
+
+            # Strict input validation on image tag before passing it to `docker`.
             case "$TAG" in *[!A-Za-z0-9._-]*) echo "Nieprawidlowy tag: $TAG"; exit 1;; esac
+
+            # Wait for the Docker daemon to finish starting.
             for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
+
             REGISTRY="$ACCOUNT.dkr.ecr.$REGION.amazonaws.com"
             IMAGE="$REGISTRY/$REPO:$TAG"
+
+            # Idempotency check: skip restart if this exact image is already running & healthy.
             if [ "$(docker inspect -f '{{.Config.Image}}' cyberdesk 2>/dev/null || true)" = "$IMAGE" ] \
                && curl -fsS http://127.0.0.1:5000/health >/dev/null 2>&1; then
               echo "Wersja $TAG juz dziala - bez zmian"; exit 0
             fi
+
+            # Authenticate to ECR and pull the immutable commit-SHA image.
             aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
             docker pull "$IMAGE"
+
+            # Helper to fetch a JSON key from AWS Secrets Manager using stdlib Python.
             secret() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text | python3 -c "import json,sys; print(json.load(sys.stdin)[sys.argv[1]])" "$2"; }
+
+            # Write root-only (0600) env file with live secrets + AWS ALB flags.
+            # TRUST_PROXY=1 enables Werkzeug ProxyFix; COOKIE_SECURE=1 enforces HTTPS cookies.
             umask 077
             {
               echo "DB_HOST=$DB_HOST"
@@ -434,15 +524,24 @@ Resources:
               echo "COOKIE_SECURE=1"
               echo "TRUST_PROXY=1"
             } > /etc/cyberdesk/app.env
+
+            # Replace the running container with hardened runtime flags:
+            #   --read-only               : Immutable container root filesystem.
+            #   --tmpfs /tmp:...          : 16 MB RAM-only /tmp with noexec,nosuid,nodev.
+            #   --cap-drop ALL            : Drops all Linux kernel capabilities.
+            #   --security-opt no-new-... : Blocks privilege escalation via setuid binaries.
             docker rm -f cyberdesk >/dev/null 2>&1 || true
             docker run -d --name cyberdesk --restart unless-stopped -p 5000:5000 \
               --env-file /etc/cyberdesk/app.env \
               --read-only --tmpfs /tmp:size=16M,noexec,nosuid,nodev \
               --cap-drop ALL --security-opt no-new-privileges:true \
               "$IMAGE"
+
+            # Wait up to 180s for `entrypoint.sh` -> `bootstrap_db.py` -> Gunicorn -> `/health`.
             for _ in $(seq 1 60); do
               if curl -fsS http://127.0.0.1:5000/health >/dev/null 2>&1; then
                 echo "Wdrozono $TAG"
+                # Reclaim disk space by pruning old unused images (>24h).
                 docker image prune -af --filter "until=24h" >/dev/null 2>&1 || true
                 exit 0
               fi
@@ -452,11 +551,16 @@ Resources:
             DEPLOY
             chmod 750 /usr/local/bin/cyberdesk-deploy.sh
 
-            # Nowa instancja (np. dodana przez autoskalowanie) od razu uruchamia aktualna wersje
+            # Auto-deploy the current release immediately on first boot (e.g., scale-out event).
             /usr/local/bin/cyberdesk-deploy.sh || echo "Pierwsze wdrozenie nieudane - zrobi to pipeline"
 
+  # ----------------------------------------------------------------------------
+  # 10. AUTO SCALING GROUP & CPU TARGET TRACKING
+  # ----------------------------------------------------------------------------
   ASG:
     Type: AWS::AutoScaling::AutoScalingGroup
+    # Rolling update policy ensures at least 1 healthy instance stays online
+    # whenever CloudFormation replaces EC2 instances (e.g., AMI or UserData update).
     UpdatePolicy:
       AutoScalingRollingUpdate:
         MinInstancesInService: 1
@@ -472,14 +576,16 @@ Resources:
       DesiredCapacity: '2'
       TargetGroupARNs: [!Ref TargetGroup]
       Tags:
+        # CRITICAL: `infra/cyberdesk-cicd.yaml` restricts SSM Run Command to
+        # instances carrying `Project=CyberDesk`.
         - Key: Project
-          Value: CyberDesk           # po tym tagu pipeline (rola GitHub) moze wysylac komendy SSM
+          Value: CyberDesk
           PropagateAtLaunch: true
         - Key: Name
           Value: cyberdesk-app
           PropagateAtLaunch: true
 
-  # Autoskalowanie (wymaganie L3 "*ze skalowaniem"): utrzymuj srednie CPU ok. 60%
+  # Automatically scales between 1 and 3 instances to maintain ~60% average CPU.
   CpuScalingPolicy:
     Type: AWS::AutoScaling::ScalingPolicy
     Properties:
@@ -490,7 +596,9 @@ Resources:
           PredefinedMetricType: ASGAverageCPUUtilization
         TargetValue: 60
 
-  # --- TIER 3: AMAZON RDS POSTGRESQL 15 (MULTI-AZ) ---
+  # ----------------------------------------------------------------------------
+  # 11. TIER 3: AMAZON RDS POSTGRESQL 15 (MULTI-AZ, PRIVATE & ENCRYPTED)
+  # ----------------------------------------------------------------------------
   DBSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
@@ -499,15 +607,15 @@ Resources:
 
   RDSDatabase:
     Type: AWS::RDS::DBInstance
-    # Projekt studencki: usuniecie stacku usuwa baze bez snapshotu (szybkie sprzatanie, brak kosztow)
+    # Student project cost control: deleting the stack deletes RDS immediately
+    # without leaving behind a billable final snapshot.
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
     Metadata:
       cfn-lint:
         config:
           ignore_checks:
-            # Dane cfn-lint oznaczaja alias '15' jako wycofany, ale RDS w eu-north-1 przyjal go
-            # (2026-11-22: RDSDatabase -> "Resource creation Initiated"). Wersja jest parametrem.
+            # cfn-lint flags major-only alias '15', but RDS in eu-north-1 accepts it.
             - W3691
       checkov:
         skip:
@@ -522,21 +630,26 @@ Resources:
       EngineVersion: !Ref DBEngineVersion
       DBInstanceClass: db.t3.micro
       AllocatedStorage: 20
-      MaxAllocatedStorage: 50
-      StorageEncrypted: true
-      MultiAZ: !Ref DBMultiAZ
+      MaxAllocatedStorage: 50         # Storage autoscaling up to 50 GB
+      StorageEncrypted: true          # Encryption at rest
+      MultiAZ: !Ref DBMultiAZ         # Synchronous standby replica in second AZ
       DBName: vulntrack
       MasterUsername: cyberdesk
+      # Dynamic reference: CloudFormation injects the generated password directly
+      # from Secrets Manager without ever exposing it in logs or templates.
       MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbAdminSecret}::password}}'
       DBSubnetGroupName: !Ref DBSubnetGroup
       VPCSecurityGroups: [!Ref DBSG]
-      PubliclyAccessible: false
+      PubliclyAccessible: false       # Strictly private — reachable only from AppSG
       AutoMinorVersionUpgrade: true
       CopyTagsToSnapshot: true
       BackupRetentionPeriod: 1
       DeletionProtection: false
 
-  # --- CERTYFIKAT ACM (AUTOMATYCZNA WALIDACJA PRZEZ ROUTE 53) ---
+  # ----------------------------------------------------------------------------
+  # 12. AUTOMATED TLS CERTIFICATE (ACM) & DNS RECORD (ROUTE 53)
+  # ----------------------------------------------------------------------------
+  # Automatically creates the DNS validation CNAME in Route 53 and renews TLS certs.
   SSLCertificate:
     Type: AWS::CertificateManager::Certificate
     Properties:
@@ -546,7 +659,7 @@ Resources:
         - DomainName: !Ref DomainName
           HostedZoneId: !Ref HostedZoneId
 
-  # --- PRZEKIEROWANIE W ROUTE 53 NA LOAD BALANCER ---
+  # Points `app.cyberdesk.com.pl` directly to the Application Load Balancer.
   DNSRecord:
     Type: AWS::Route53::RecordSet
     Properties:
@@ -558,6 +671,9 @@ Resources:
         HostedZoneId: !GetAtt ALB.CanonicalHostedZoneID
         EvaluateTargetHealth: true
 
+# ------------------------------------------------------------------------------
+# 13. STACK OUTPUTS
+# ------------------------------------------------------------------------------
 Outputs:
   AppURL:
     Description: Adres aplikacji

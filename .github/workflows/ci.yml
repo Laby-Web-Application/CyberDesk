@@ -1,8 +1,14 @@
-# CI - uruchamiane przy kazdym PR i pushu na main.
-# Kazdy job jest brama: czerwony = PR nie moze zostac zmergowany (branch protection),
-# a deploy (deploy.yml) startuje tylko po zielonym CI na main.
-# Akcje sa przypiete do pelnych SHA commitow (nie tagow) - tagi mozna przestawic,
-# co wykorzystano w ataku na aquasecurity/trivy-action w marcu 2026.
+# ==============================================================================
+# CyberDesk Continuous Integration & Security Pipeline (.github/workflows/ci.yml)
+# Used by: GitHub Actions (runs on every PR and push to `main`)
+#
+# Supply-Chain Hardening:
+#   - Every third-party action is pinned to an immutable 40-char commit SHA
+#     (never a mutable tag like `@v6`), preventing tag-hijacking attacks.
+#   - `permissions: contents: read` enforces least privilege globally.
+#   - `persist-credentials: false` stops git from leaving tokens on disk.
+# ==============================================================================
+
 name: CI
 
 on:
@@ -10,16 +16,21 @@ on:
     branches: [main]
   push:
     branches: [main]
-  workflow_dispatch:
+  workflow_dispatch:          # Allows manual runs from the GitHub Actions UI
 
 permissions:
   contents: read
 
+# If a new commit is pushed to the same PR/branch while an older CI run is
+# still executing, cancel the outdated run to save runner minutes.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # ----------------------------------------------------------------------------
+  # GATE 1: CODE QUALITY & FUNCTIONAL/SECURITY TESTS
+  # ----------------------------------------------------------------------------
   test:
     name: Lint & Test
     runs-on: ubuntu-latest
@@ -34,10 +45,15 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt -r requirements-ci.txt
       - name: Lint (ruff)
+        # Uses rules pinned in `ruff.toml` to catch syntax/import/undefined-name bugs.
         run: ruff check .
       - name: Unit & security tests (pytest)
+        # Runs all 28 tests in `tests/` (RBAC, CSRF, XSS, SQLi, rate-limit, ProxyFix).
         run: python -m pytest tests -q
 
+  # ----------------------------------------------------------------------------
+  # GATE 2: SAST (Static Code Analysis) & SCA (Dependency CVE Audit)
+  # ----------------------------------------------------------------------------
   sast:
     name: SAST & dependencies
     runs-on: ubuntu-latest
@@ -51,30 +67,38 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-ci.txt
       - name: SAST - Bandit (medium+ severity fails the build)
+        # `-ll` = Medium & High severity only; excludes `./tests` (which use `assert`).
         run: bandit -r . -ll -x ./tests
       - name: SCA - pip-audit (known CVEs in dependencies)
+        # Checks every pinned package in `requirements.txt` against PyPI/OSV advisories.
         run: pip-audit -r requirements.txt
 
+  # ----------------------------------------------------------------------------
+  # GATE 3: SECRET SCANNING (Gitleaks)
+  # ----------------------------------------------------------------------------
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: read     # Required by Gitleaks to inspect PR commit ranges
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          fetch-depth: 0      # Full git history needed so Gitleaks can scan commits
           persist-credentials: false
       - name: Gitleaks
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: 'false'
-          # Wymagane tylko gdy wlascicielem repo jest organizacja (nie konto osobiste):
+          # Required only for GitHub Organization repos (free license from gitleaks.io).
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
 
+  # ----------------------------------------------------------------------------
+  # GATE 4: INFRASTRUCTURE-AS-CODE (IaC) SCANNING
+  # ----------------------------------------------------------------------------
   iac:
     name: IaC scan
     runs-on: ubuntu-latest
@@ -88,13 +112,19 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-ci.txt
       - name: CloudFormation lint
+        # Validates AWS CloudFormation syntax, resource properties, and intrinsic functions.
         run: cfn-lint cyberdesk-template.yaml infra/cyberdesk-cicd.yaml
       - name: Checkov (misconfigurations; accepted risks are documented in the templates)
+        # Audits security posture (encryption, IAM, SG rules); intentional skips are
+        # explicitly documented in each resource's `Metadata: checkov:` block.
         run: checkov -f cyberdesk-template.yaml -f infra/cyberdesk-cicd.yaml --framework cloudformation --compact --quiet
 
+  # ----------------------------------------------------------------------------
+  # GATE 5: CONTAINER IMAGE BUILD & VULNERABILITY SCAN (Trivy)
+  # ----------------------------------------------------------------------------
   image:
     name: Build & scan image
-    needs: test
+    needs: test               # Fail fast: don't waste time building Docker if pytest failed
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -109,8 +139,11 @@ jobs:
           image-ref: cyberdesk:${{ github.sha }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          exit-code: '1'
+          exit-code: '1'      # Non-zero exit blocks the PR if fixable HIGH/CRITICAL CVEs exist
 
+  # ----------------------------------------------------------------------------
+  # GATE 6: DAST (Dynamic Application Security Testing — OWASP ZAP)
+  # ----------------------------------------------------------------------------
   dast:
     name: DAST (OWASP ZAP)
     needs: test
@@ -121,16 +154,18 @@ jobs:
         with:
           persist-credentials: false
       - name: Start app + PostgreSQL (docker compose, throwaway credentials)
+        # Spins up the real Gunicorn + PostgreSQL stack locally on the CI runner.
         run: |
           python3 setup_local.py
           docker compose up -d --build --wait --wait-timeout 240
           curl -fsS http://localhost:5000/health
       - name: ZAP baseline scan
+        # Crawls the live running app and checks headers, CSP, cookies, and common flaws.
         uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:
           target: http://localhost:5000
           rules_file_name: .zap/rules.tsv
-          cmd_options: '-I'
+          cmd_options: '-I'   # Do not fail on informational warnings alone
           fail_action: true
           allow_issue_writing: false
           artifact_name: zap-report

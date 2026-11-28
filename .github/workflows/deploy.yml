@@ -1,8 +1,18 @@
-# Deploy na produkcje (AWS). Przeplyw:
-#   merge do main -> CI (testy + skany) -> [ZIELONE?] -> ten workflow -> [RECZNE ZATWIERDZENIE]
-#   -> infrastruktura (CloudFormation) -> obraz do ECR -> rolling deploy przez SSM -> smoke test.
-# Czerwone CI = ten workflow w ogole nie rusza. Brak zatwierdzenia = nic nie trafia do AWS.
-# Dostep do AWS przez OIDC: zadnych kluczy w GitHubie; rola dziala tylko w Environment "production".
+# ==============================================================================
+# CyberDesk Continuous Deployment Pipeline (.github/workflows/deploy.yml)
+# Used by: GitHub Actions -> AWS Cloud Production
+#
+# Deployment Flow:
+#   1. Trigger : Green `CI` on `main` (or manual `workflow_dispatch`).
+#   2. Gate    : Pauses at GitHub Environment `production` for human approval.
+#   3. Auth    : Exchanges short-lived OIDC JWT for `cyberdesk-gha-deploy` IAM role.
+#   4. IaC     : `aws cloudformation deploy` updates `CyberDesk` stack (no-op if unchanged).
+#   5. Build   : Builds & pushes immutable commit-SHA Docker image to ECR.
+#   6. Publish : Updates `/cyberdesk/image-tag` in SSM Parameter Store for Auto Scaling.
+#   7. Rollout : Runs `infra/rollout.sh` (SSM Run Command, 1 instance at a time).
+#   8. Verify  : Polls public `https://<APP_DOMAIN>/health` until `{"status":"ok"}`.
+# ==============================================================================
+
 name: Deploy
 
 on:
@@ -10,27 +20,30 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  workflow_dispatch:          # reczny redeploy aktualnego main
+  workflow_dispatch:          # Manual redeploy of current `main` from Actions UI
 
 permissions:
   contents: read
-  id-token: write             # token OIDC do przyjecia roli w AWS
+  id-token: write             # Required to request an OIDC JWT from GitHub for AWS STS
 
+# Never cancel a live production deployment mid-flight (could leave infra/rollout half-done).
 concurrency:
   group: deploy-production
-  cancel-in-progress: false   # nigdy nie przerywaj trwajacego wdrozenia
+  cancel-in-progress: false
 
 jobs:
   deploy:
     name: Deploy to AWS
-    # Tylko po udanym CI dla pushu na main (nie dla PR-ow), albo recznie.
+    # Strict trigger guard: only run on manual dispatch OR a successful push CI on `main`.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 75       # First-time RDS Multi-AZ creation takes ~25-35 minutes
     environment:
-      name: production        # tu GitHub wstrzymuje job do recznego zatwierdzenia
+      # GitHub pauses execution here until a Required Reviewer clicks "Approve".
+      # AWS IAM OIDC trust policy also enforces `environment:production`.
+      name: production
       url: https://${{ vars.APP_DOMAIN || 'app.cyberdesk.com.pl' }}
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-north-1' }}
@@ -39,8 +52,10 @@ jobs:
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'cyberdesk' }}
       DEMO_MODE: ${{ vars.DEMO_MODE || '1' }}
       DB_MULTI_AZ: ${{ vars.DB_MULTI_AZ || 'true' }}
+      # Pin the deployed image tag to the exact commit SHA that passed CI.
       IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
+      # 1. Fail fast with a clear message if required GitHub Repo Variables are missing.
       - name: Check required repository variables
         env:
           ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
@@ -51,11 +66,14 @@ jobs:
           for v in ROLE CFN_ROLE ZONE; do [ -n "${!v}" ] || { echo "::error::Brak zmiennej repo dla $v (zob. CICD.md)"; missing=1; }; done
           exit $missing
 
+      # 2. Check out the exact commit SHA that passed CI (prevents race conditions if
+      #    another commit landed on `main` while waiting for manual approval).
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ env.IMAGE_TAG }}
           persist-credentials: false
 
+      # 3. Keyless OIDC login to AWS (temporary 1-hour STS credentials).
       - name: AWS credentials (OIDC, short-lived)
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -63,6 +81,8 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: cyberdesk-deploy-${{ github.run_id }}
 
+      # 4. Provision or update AWS infrastructure via CloudFormation.
+      #    Passes `CFN_EXECUTION_ROLE_ARN` so CloudFormation executes changes under its own role.
       - name: Infrastructure - CloudFormation (no-op when the template did not change)
         env:
           CFN_ROLE: ${{ vars.CFN_EXECUTION_ROLE_ARN }}
@@ -78,6 +98,7 @@ jobs:
               HostedZoneId="$ZONE" DomainName="$APP_DOMAIN" \
               EcrRepositoryName="$ECR_REPOSITORY" DemoMode="$DEMO_MODE" DBMultiAZ="$DB_MULTI_AZ"
 
+      # 5. Build and push immutable Docker image to ECR (skips build if SHA already exists).
       - name: Build & push image to ECR (tag = commit SHA, immutable)
         run: |
           REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com"
@@ -90,12 +111,16 @@ jobs:
             docker push "$IMAGE"
           fi
 
+      # 6. Record the new release tag in SSM Parameter Store so any future EC2 instance
+      #    launched by Auto Scaling automatically boots this version.
       - name: Publish version (new Auto Scaling instances start this tag)
         run: aws ssm put-parameter --name /cyberdesk/image-tag --type String --value "$IMAGE_TAG" --overwrite
 
+      # 7. Zero-downtime rolling update across all running EC2 instances via SSM Run Command.
       - name: Rolling deploy via SSM Run Command
         run: bash infra/rollout.sh "$IMAGE_TAG"
 
+      # 8. End-to-end verification through Route 53 -> ALB (HTTPS) -> EC2 -> RDS.
       - name: Smoke test through the public HTTPS endpoint
         run: |
           for i in $(seq 1 40); do

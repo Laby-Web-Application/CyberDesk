@@ -1,9 +1,28 @@
+# ==============================================================================
+# CyberDesk CI/CD Bootstrap Stack (infra/cyberdesk-cicd.yaml)
+# Used by: AWS CLOUD / CI/CD ONLY (deployed ONCE manually by an AWS admin)
+#
+# Why this is a separate stack from `cyberdesk-template.yaml`:
+#   Decoupling CI/CD from the running app lets you delete the `CyberDesk` stack
+#   (EC2, ALB, RDS, NAT Gateway) after a demo to stop daily credit burn without
+#   breaking GitHub OIDC authentication or wiping your ECR image history.
+#
+# What this stack creates:
+#   1. GitHubOIDCProvider      : Keyless trust with GitHub Actions (no AWS Access Keys).
+#   2. EcrRepo                 : Immutable, auto-scanned Docker image registry.
+#   3. CfnExecutionRole        : Role assumed ONLY by CloudFormation to build the app stack.
+#   4. GitHubActionsDeployRole : Strictly scoped role assumed by GitHub Actions after approval.
+# ==============================================================================
+
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   CyberDesk CI/CD bootstrap (L5/L6) - stawiany RAZ, recznie, przez admina konta.
   GitHub OIDC (bez dlugozyjacych kluczy) + ECR + rola deployu dla GitHub Actions
   + rola wykonawcza CloudFormation. Niezalezny od stacku aplikacji (brak VPC i domeny).
 
+# ------------------------------------------------------------------------------
+# PARAMETERS (Configurable inputs when creating the stack in AWS Console)
+# ------------------------------------------------------------------------------
 Parameters:
   GitHubRepo:
     Type: String
@@ -29,20 +48,36 @@ Parameters:
       Zostaw puste. Wypelnij tylko jesli na koncie JUZ istnieje provider
       token.actions.githubusercontent.com (IAM -> Identity providers) - wtedy podaj jego ARN.
 
+# ------------------------------------------------------------------------------
+# CONDITIONS
+# ------------------------------------------------------------------------------
+# AWS only allows ONE OIDC provider per URL per account. If `ExistingOIDCProviderArn`
+# is left blank, this stack creates it; otherwise it reuses the existing provider.
 Conditions:
   CreateOIDCProvider: !Equals [!Ref ExistingOIDCProviderArn, '']
 
+# ------------------------------------------------------------------------------
+# RESOURCES
+# ------------------------------------------------------------------------------
 Resources:
+  # 1. GITHUB OIDC IDENTITY PROVIDER (Keyless Authentication)
+  # Lets GitHub Actions exchange a short-lived signed JWT token for temporary
+  # AWS STS credentials instead of storing static IAM Access Keys in GitHub Secrets.
   GitHubOIDCProvider:
     Type: AWS::IAM::OIDCProvider
     Condition: CreateOIDCProvider
     Properties:
       Url: https://token.actions.githubusercontent.com
       ClientIdList: [sts.amazonaws.com]
+      # Root CA thumbprint for GitHub's OIDC endpoint.
       ThumbprintList: [6938fd4d98bab03faadb97b34396831e3780aea1]
 
+  # 2. AMAZON ECR CONTAINER REGISTRY
+  # Stores production Docker images built by `.github/workflows/deploy.yml`.
   EcrRepo:
     Type: AWS::ECR::Repository
+    # Checkov IaC scanner exception: AES-256 AWS-managed encryption is used instead
+    # of a paid Customer Managed KMS Key (CMK) to save student AWS credits.
     Metadata:
       checkov:
         skip:
@@ -50,18 +85,25 @@ Resources:
             comment: Szyfrowanie AES-256 zarzadzane przez AWS zamiast wlasnego KMS - koszt
     Properties:
       RepositoryName: !Ref EcrRepositoryName
-      ImageTagMutability: IMMUTABLE        # tag = SHA commita, nie da sie go podmienic
+      # IMMUTABLE tags guarantee a deployed commit-SHA image can never be silently overwritten.
+      ImageTagMutability: IMMUTABLE
+      # Independent AWS-side vulnerability scan on every `docker push` (second layer after Trivy).
       ImageScanningConfiguration:
-        ScanOnPush: true                   # drugi, niezalezny skan obrazu po stronie AWS
+        ScanOnPush: true
+      # Allows CloudFormation to delete the repository cleanly even if it still holds images.
       EmptyOnDelete: true
+      # Automatically delete old images beyond the 10 most recent to keep storage costs near $0.
       LifecyclePolicy:
         LifecyclePolicyText: >-
           {"rules":[{"rulePriority":1,"description":"trzymaj 10 ostatnich obrazow",
           "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
           "action":{"type":"expire"}}]}
 
-  # Rola, ktora przyjmuje CloudFormation przy zmianach stacku aplikacji.
-  # GitHub NIE moze jej uzyc bezposrednio - moze jedynie przekazac ja CloudFormation (iam:PassRole).
+  # 3. CLOUDFORMATION EXECUTION ROLE (Privilege Separation)
+  # Holds AdministratorAccess so CloudFormation can provision VPCs, RDS, ACM, and IAM roles.
+  # CRITICAL: Its trust policy ONLY allows `cloudformation.amazonaws.com` to assume it.
+  # GitHub Actions can NEVER assume this role directly—it can only pass it to CloudFormation
+  # when updating the single `CyberDesk` stack.
   CfnExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -76,10 +118,14 @@ Resources:
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AdministratorAccess
 
+  # 4. GITHUB ACTIONS DEPLOY ROLE (Least Privilege)
+  # Assumed by `.github/workflows/deploy.yml` via OIDC ONLY after a human reviewer
+  # approves the `production` GitHub Environment gate.
   GitHubActionsDeployRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: cyberdesk-gha-deploy
+      # Temporary credentials automatically expire after 1 hour (3600s).
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -92,8 +138,9 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
-                # Tylko joby z Environment "production" (czyli po recznym zatwierdzeniu), tylko z tego repo.
-                # Dwie pisownie, bo warunek rozroznia wielkosc liter.
+                # Strict OIDC subject lock: ONLY jobs running inside the `production`
+                # environment of this exact repository can obtain AWS credentials.
+                # Unapproved PRs or other branches are rejected by AWS STS.
                 token.actions.githubusercontent.com:sub:
                   - !Sub repo:${GitHubRepo}:environment:${GitHubEnvironment}
                   - !Sub
@@ -104,10 +151,12 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              # Required by AWS to obtain a Docker registry login token (cannot be resource-scoped).
               - Sid: EcrLogin
                 Effect: Allow
                 Action: ecr:GetAuthorizationToken
                 Resource: '*'
+              # Push/pull permissions scoped strictly to the single `cyberdesk` ECR repo.
               - Sid: EcrPushPullAppRepoOnly
                 Effect: Allow
                 Action:
@@ -120,6 +169,7 @@ Resources:
                   - ecr:GetDownloadUrlForLayer
                   - ecr:DescribeImages
                 Resource: !GetAtt EcrRepo.Arn
+              # CloudFormation change-set permissions scoped strictly to the `CyberDesk` stack.
               - Sid: CloudFormationAppStackOnly
                 Effect: Allow
                 Action:
@@ -134,6 +184,7 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*
                   - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:changeSet/*/*
+              # Allows GitHub to hand `CfnExecutionRole` ONLY to the CloudFormation service.
               - Sid: PassOnlyCfnExecutionRoleToCloudFormation
                 Effect: Allow
                 Action: iam:PassRole
@@ -141,18 +192,24 @@ Resources:
                 Condition:
                   StringEquals:
                     iam:PassedToService: cloudformation.amazonaws.com
+              # Lets CloudFormation resolve the latest Amazon Linux 2023 AMI ID parameter.
               - Sid: ResolvePublicAmiParameter
                 Effect: Allow
                 Action: [ssm:GetParameters, ssm:GetParameter]
                 Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/*
+              # Lets deploy.yml write the latest commit SHA to `/cyberdesk/image-tag`
+              # so future Auto Scaling EC2 instances boot the current release.
               - Sid: PublishImageTag
                 Effect: Allow
                 Action: [ssm:PutParameter, ssm:GetParameter]
                 Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ImageTagParameterName}
+              # Allows executing shell scripts via AWS SSM Run Command (no SSH/port 22).
               - Sid: RunCommandDocument
                 Effect: Allow
                 Action: ssm:SendCommand
                 Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              # Tag-based ABAC guard: SSM commands can ONLY target EC2 instances tagged `Project=CyberDesk`.
+              # Both `ssm:resourceTag` and `aws:ResourceTag` conditions are included for AWS compatibility.
               - Sid: RunCommandOnlyOnCyberDeskInstancesA
                 Effect: Allow
                 Action: ssm:SendCommand
@@ -167,6 +224,7 @@ Resources:
                 Condition:
                   StringEquals:
                     aws:ResourceTag/Project: CyberDesk
+              # Read-only visibility for `infra/rollout.sh` to poll instance & rollout status.
               - Sid: ObserveRollout
                 Effect: Allow
                 Action:
@@ -176,6 +234,9 @@ Resources:
                   - ec2:DescribeInstances
                 Resource: '*'
 
+# ------------------------------------------------------------------------------
+# OUTPUTS (Copy these into GitHub -> Settings -> Variables -> Actions)
+# ------------------------------------------------------------------------------
 Outputs:
   AwsDeployRoleArn:
     Description: GitHub -> Settings -> Variables -> AWS_DEPLOY_ROLE_ARN
