@@ -60,8 +60,13 @@ class Database:
         # SQL Injection Defense: `sql` is always developer-authored; user input
         # is passed separately in `params` as bound parameters so the database
         # never interprets user text as executable SQL.
-        cur.execute(sql.replace('%s', '?') if self.local else sql, params)
+        # Only developer-authored SQL; user values always remain bound parameters.
+        if params:
+            cur.execute(sql.replace('%s', '?') if self.local else sql, params)
+        else:
+            cur.execute(sql)
         return cur
+        
 
     def one(self, sql, params=()):
         """Execute a query and return the first row as a Python dict (or None)."""

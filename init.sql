@@ -3,7 +3,7 @@
 -- Used by: ALL environments (AWS RDS Postgres, Local Docker Postgres, SQLite tests)
 --
 -- Executed by: app.py -> init_db() (invoked via scripts/bootstrap_db.py at boot)
--- Every statement uses `IF NOT EXISTS` so it is 100% idempotent and safe to run
+-- Every statement uses `IF NOT EXISTS` so it is 100 percent idempotent and safe to run
 -- on every container startup without wiping existing data.
 --
 -- IMPORTANT PARSER NOTE:
