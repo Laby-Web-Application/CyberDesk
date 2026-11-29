@@ -23,7 +23,7 @@ def make_app(tmp_path, monkeypatch, trust_proxy):
 def test_hsts_sent_when_alb_terminates_tls(tmp_path, monkeypatch):
     client = make_app(tmp_path, monkeypatch, True).test_client()
     response = client.get('/login', headers={'X-Forwarded-Proto': 'https'})
-    assert response.headers.get('Strict-Transport-Security') == 'max-age=31536000; includeSubDomains;'
+    assert response.headers.get('Strict-Transport-Security') == 'max-age=31536000; includeSubDomains'
 
 
 def test_forwarded_headers_ignored_without_trusted_proxy(tmp_path, monkeypatch):

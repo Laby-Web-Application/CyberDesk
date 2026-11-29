@@ -401,7 +401,7 @@ def create_app(test_config=None):
             response.headers['Cache-Control'] = 'no-store'
         # Tell browsers to enforce HTTPS for 1 year (only sent when behind HTTPS/ALB).
         if request.is_secure:
-            response.headers['Strict-Transport-Security'] = 'max-age=31536000'
+            response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         return response
 
     # --------------------------------------------------------------------------
