@@ -77,4 +77,9 @@ EXPOSE 5000
 #     --access-logfile -   : Stream HTTP access logs to stdout.
 #     app:app              : Load the `app` Flask instance from `app.py`.
 ENTRYPOINT ["sh", "entrypoint.sh"]
-CMD ["python", "-m", "gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--access-logfile", "-", "app:app"]
+
+# Hardened Gunicorn runtime:
+#   --limit-request-line / -fields / -field_size : Cap HTTP header sizes against DoS
+#   --timeout 30 --graceful-timeout 30           : Prevent hung workers from exhausting capacity
+CMD ["python", "-m", "gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--timeout", "30", "--graceful-timeout", "30", "--limit-request-line", "4094", "--limit-request-fields", "50", "--limit-request-field_size", "4096", "--access-logfile", "-", "app:app"]
+
