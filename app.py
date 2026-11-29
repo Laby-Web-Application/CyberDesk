@@ -607,6 +607,8 @@ def create_app(test_config=None):
                 for key, limit in buckets:
                     attempt = db.one('SELECT * FROM login_attempts WHERE key=%s', (key,))
                     if attempt and attempt['blocked_until'] > now:
+                        # Audit brute-force lockouts so admins can spot targeted attacks.
+                        audit(db, 'Blokada logowania', detail=f'IP: {ip}', actor=username or 'anonim')
                         flash('Za dużo nieudanych prób. Spróbuj ponownie za 15 minut.', 'danger')
                         response = app.make_response((render_template('auth.html', mode='login'), 429))
                         response.headers['Retry-After'] = str(attempt['blocked_until'] - now)
@@ -626,11 +628,21 @@ def create_app(test_config=None):
                             (key, now, now - 900, now),
                         )
                         db.execute('UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s', (now + 900, key, limit))
+                    # Audit failed credential checks with source IP (never log passwords).
+                    audit(db, 'Nieudane logowanie', detail=f'IP: {ip}', actor=username or 'anonim')
                     flash('Błędny login lub hasło.', 'danger')
                     return render_template('auth.html', mode='login'), 401
 
                 # Successful login: clear the per-account+IP failure counter.
                 db.execute('DELETE FROM login_attempts WHERE key=%s', (buckets[0][0],))
+                # After deleting login_attempts on successful login:
+                sid = secrets.token_urlsafe(32)
+                ua = (request.headers.get('User-Agent', 'unknown'))[:255]
+                db.execute(
+                    'INSERT INTO user_sessions (id, user_id, ip, user_agent) VALUES (%s,%s,%s,%s)',
+                    (sid, user['id'], ip[:64], ua),
+                )
+                audit(db, 'Zalogowano', detail=f'IP: {ip}', actor=user['username'])
 
             # Session Fixation Defense: wipe the pre-login session and rotate the
             # CSRF token so any pre-authentication token becomes invalid.
@@ -644,11 +656,20 @@ def create_app(test_config=None):
 
     @app.post('/logout')
     def logout():
-        """POST-only logout (prevents CSRF logout attacks via <img src='/logout'>)."""
+        """Terminate the current session both server-side and in the browser cookie.
+
+        POST-only (with CSRF validation) so malicious pages cannot force logouts
+        via `<img>` or link prefetches.
+        """
+        if session.get('sid'):
+            with database() as db:
+                db.execute('UPDATE user_sessions SET revoked=TRUE WHERE id=%s', (session['sid'],))
+                if g.user:
+                    audit(db, 'Wylogowano')
         session.clear()
         flash('Wylogowano.', 'info')
         return redirect(url_for('index'))
-
+    
     # ==========================================================================
     # 7. REPORT CRUD & ADMIN MODERATION
     # ==========================================================================
