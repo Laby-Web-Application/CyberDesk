@@ -59,6 +59,14 @@ Parameters:
     Default: 'true'
     AllowedValues: ['true', 'false']
     Description: Multi-AZ dla RDS (wymaganie L3); 'false' obniza koszt podczas testow
+  EnableGuardDuty:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Set to true to enable Amazon GuardDuty IDS in this region (set false if already enabled in the account).
+
+Conditions:
+  CreateGuardDuty: !Equals [!Ref EnableGuardDuty, 'true']
 
 Resources:
   # ----------------------------------------------------------------------------
