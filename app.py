@@ -238,9 +238,18 @@ def visible_report(db, rid):
     return report
 
 
-def audit(db, event, rid=None, detail=''):
-    """Record an immutable audit trail entry for administrative visibility."""
-    db.execute('INSERT INTO audit_events (actor,event,report_id,detail) VALUES (%s,%s,%s,%s)', (g.user['username'], event, rid, detail))
+def audit(db, event, rid=None, detail='', actor=None):
+    """Record a security or moderation event in `audit_events`.
+
+    `actor` can be passed explicitly for unauthenticated flows (e.g., failed
+    login attempts or brute-force lockouts) where `g.user` is not yet populated.
+    `detail` is capped at 250 chars to keep audit rows compact and readable.
+    """
+    who = actor or (g.user['username'] if g.user else 'anonim')
+    db.execute(
+        'INSERT INTO audit_events (actor,event,report_id,detail) VALUES (%s,%s,%s,%s)',
+        (who, event, rid, detail[:250]),
+    )
 
 
 def report_values():
