@@ -50,6 +50,7 @@ def connect():
         user=os.environ['DB_USER'],
         password=os.environ['DB_PASS'],
         connect_timeout=10,
+        sslmode=os.environ.get('DB_SSLMODE', 'prefer'),
     )
 
 

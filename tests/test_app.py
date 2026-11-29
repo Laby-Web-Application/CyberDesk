@@ -239,8 +239,12 @@ def test_sessions_cannot_supply_admin_role(app,client):
 
 def test_headers_error_pages_and_post_csrf(app,client):
     response=client.get('/')
-    for header in ['Content-Security-Policy','X-Content-Type-Options','X-Frame-Options','Referrer-Policy']:
-        assert header in response.headers
+    for header in [
+        'Content-Security-Policy', 'X-Content-Type-Options', 'X-Frame-Options',
+        'Referrer-Policy', 'Permissions-Policy', 'Cross-Origin-Opener-Policy',
+        'Cross-Origin-Resource-Policy',
+    ]:
+        assert header in response.headers 
     assert response.headers['Cache-Control']=='no-store'
     assert client.get('/missing').status_code==404
     assert client.get('/health').json=={'status':'ok'}

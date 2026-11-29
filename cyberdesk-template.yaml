@@ -517,6 +517,7 @@ Resources:
             {
               echo "DB_HOST=$DB_HOST"
               echo "DB_NAME=vulntrack"
+              echo "DB_SSLMODE=require"
               echo "ADMIN_DB_PASS=$(secret "$DB_ADMIN_SECRET" password)"
               echo "APP_DB_PASS=$(secret "$DB_APP_SECRET" password)"
               echo "SECRET_KEY=$(secret "$FLASK_SECRET" secret_key)"

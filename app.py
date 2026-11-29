@@ -99,7 +99,9 @@ def database():
         # Production (AWS RDS & Legacy Docker Compose PostgreSQL)
         # - RealDictCursor returns rows as dicts matching sqlite3.Row behavior.
         # - timezone=UTC ensures timestamps are stored consistently regardless of server locale.
-        options = dict(cursor_factory=RealDictCursor, connect_timeout=10, options='-c timezone=UTC')
+        # Enforce TLS on AWS RDS (`DB_SSLMODE=require`), while defaulting to
+        # `prefer` so local Docker Compose works without custom Postgres certs.
+        options = dict(cursor_factory=RealDictCursor, connect_timeout=10, options='-c timezone=UTC', sslmode=os.environ.get('DB_SSLMODE', 'prefer'))
         if current_app.config['DATABASE_URL']:
             conn = psycopg2.connect(current_app.config['DATABASE_URL'], **options)
         else:
@@ -386,6 +388,11 @@ def create_app(test_config=None):
             'X-Content-Type-Options': 'nosniff',     # Prevent MIME-type sniffing
             'X-Frame-Options': 'SAMEORIGIN',         # Prevent Clickjacking
             'Referrer-Policy': 'same-origin',        # Don't leak internal URLs externally
+            # Disable unused browser hardware/payment APIs to reduce attack surface.
+            'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=(), usb=()',
+            # Isolate browsing context and block cross-origin resource embedding (Spectre/XS-Leaks defense).
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Resource-Policy': 'same-origin',
             # Strict Content Security Policy: blocks inline <script> and external CDNs
             'Content-Security-Policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
         })
@@ -394,7 +401,7 @@ def create_app(test_config=None):
             response.headers['Cache-Control'] = 'no-store'
         # Tell browsers to enforce HTTPS for 1 year (only sent when behind HTTPS/ALB).
         if request.is_secure:
-            response.headers['Strict-Transport-Security'] = 'max-age=31536000'
+            response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         return response
 
     # --------------------------------------------------------------------------
