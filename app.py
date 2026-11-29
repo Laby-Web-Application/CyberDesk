@@ -238,9 +238,18 @@ def visible_report(db, rid):
     return report
 
 
-def audit(db, event, rid=None, detail=''):
-    """Record an immutable audit trail entry for administrative visibility."""
-    db.execute('INSERT INTO audit_events (actor,event,report_id,detail) VALUES (%s,%s,%s,%s)', (g.user['username'], event, rid, detail))
+def audit(db, event, rid=None, detail='', actor=None):
+    """Record a security or moderation event in `audit_events`.
+
+    `actor` can be passed explicitly for unauthenticated flows (e.g., failed
+    login attempts or brute-force lockouts) where `g.user` is not yet populated.
+    `detail` is capped at 250 chars to keep audit rows compact and readable.
+    """
+    who = actor or (g.user['username'] if g.user else 'anonim')
+    db.execute(
+        'INSERT INTO audit_events (actor,event,report_id,detail) VALUES (%s,%s,%s,%s)',
+        (who, event, rid, detail[:250]),
+    )
 
 
 def report_values():
@@ -333,13 +342,39 @@ def create_app(test_config=None):
                 abort(400, description='Formularz wygasł lub brakuje tokenu CSRF. Odśwież stronę i spróbuj ponownie.')
 
         # 2. Live Identity & Role Lookup: Never trust a `role` stored in a cookie.
-        #    Fetch the user's current role from PostgreSQL on every request so
-        #    revoking admin rights or deleting a user takes effect immediately.
-        if session.get('user_id'):
+        # Fetch the user's current role from PostgreSQL on every request so
+        # revoking admin rights or deleting a user takes effect immediately.
+        # Server-side session check: both `user_id` and opaque `sid` must match
+        # an active (non-revoked) row in `user_sessions`. This guarantees that
+        # revoking a session takes effect immediately on the very next request,
+        # even if an attacker still holds a valid signed Flask cookie.
+        if session.get('user_id') and session.get('sid'):
+            ip = (request.remote_addr or 'unknown')[:64]
+            ua = (request.headers.get('User-Agent', 'unknown'))[:255]
             with database() as db:
-                g.user = db.one('SELECT id,username,role FROM users WHERE id=%s', (session['user_id'],))
-            if not g.user:
-                session.clear()
+                row = db.one(
+                    'SELECT s.ip, s.user_agent, u.id, u.username, u.role '
+                    'FROM user_sessions s JOIN users u ON u.id = s.user_id '
+                    'WHERE s.id=%s AND s.user_id=%s AND s.revoked=FALSE',
+                    (session['sid'], session['user_id']),
+                )
+                if row:
+                    g.user = {'id': row['id'], 'username': row['username'], 'role': row['role']}
+                    # Anomaly detection: log IP or User-Agent shifts to `audit_events`
+                    # (possible cookie theft) without hard-blocking legitimate mobile
+                    # network switches.
+                    if row['ip'] != ip or row['user_agent'] != ua:
+                        audit(db, 'Zmiana IP/UA w sesji', detail=f"{row['ip']} -> {ip}")
+                    db.execute(
+                        'UPDATE user_sessions SET last_seen=CURRENT_TIMESTAMP, ip=%s, user_agent=%s WHERE id=%s',
+                        (ip, ua, session['sid']),
+                    )
+                else:
+                    # Session was revoked or user was deleted; drop the stale cookie.
+                    session.clear()
+        elif session.get('user_id'):
+            # Legacy/incomplete cookie without a server-side `sid`; force re-login.
+            session.clear()
 
     # --------------------------------------------------------------------------
     # GLOBAL POST-REQUEST SECURITY HEADERS
@@ -572,6 +607,8 @@ def create_app(test_config=None):
                 for key, limit in buckets:
                     attempt = db.one('SELECT * FROM login_attempts WHERE key=%s', (key,))
                     if attempt and attempt['blocked_until'] > now:
+                        # Audit brute-force lockouts so admins can spot targeted attacks.
+                        audit(db, 'Blokada logowania', detail=f'IP: {ip}', actor=username or 'anonim')
                         flash('Za dużo nieudanych prób. Spróbuj ponownie za 15 minut.', 'danger')
                         response = app.make_response((render_template('auth.html', mode='login'), 429))
                         response.headers['Retry-After'] = str(attempt['blocked_until'] - now)
@@ -591,16 +628,27 @@ def create_app(test_config=None):
                             (key, now, now - 900, now),
                         )
                         db.execute('UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s', (now + 900, key, limit))
+                    # Audit failed credential checks with source IP (never log passwords).
+                    audit(db, 'Nieudane logowanie', detail=f'IP: {ip}', actor=username or 'anonim')
                     flash('Błędny login lub hasło.', 'danger')
                     return render_template('auth.html', mode='login'), 401
 
                 # Successful login: clear the per-account+IP failure counter.
                 db.execute('DELETE FROM login_attempts WHERE key=%s', (buckets[0][0],))
+                # After deleting login_attempts on successful login:
+                sid = secrets.token_urlsafe(32)
+                ua = (request.headers.get('User-Agent', 'unknown'))[:255]
+                db.execute(
+                    'INSERT INTO user_sessions (id, user_id, ip, user_agent) VALUES (%s,%s,%s,%s)',
+                    (sid, user['id'], ip[:64], ua),
+                )
+                audit(db, 'Zalogowano', detail=f'IP: {ip}', actor=user['username'])
 
             # Session Fixation Defense: wipe the pre-login session and rotate the
             # CSRF token so any pre-authentication token becomes invalid.
             session.clear()
             session['user_id'] = user['id']
+            session['sid'] = sid
             session.permanent = True
             csrf_token()
             flash('Zalogowano pomyślnie.', 'success')
@@ -609,11 +657,64 @@ def create_app(test_config=None):
 
     @app.post('/logout')
     def logout():
-        """POST-only logout (prevents CSRF logout attacks via <img src='/logout'>)."""
+        """Terminate the current session both server-side and in the browser cookie.
+
+        POST-only (with CSRF validation) so malicious pages cannot force logouts
+        via `<img>` or link prefetches.
+        """
+        if session.get('sid'):
+            with database() as db:
+                db.execute('UPDATE user_sessions SET revoked=TRUE WHERE id=%s', (session['sid'],))
+                if g.user:
+                    audit(db, 'Wylogowano')
         session.clear()
         flash('Wylogowano.', 'info')
         return redirect(url_for('index'))
 
+    @app.get('/sessions')
+    @login_required
+    def active_sessions():
+        """Display active (non-revoked) sessions.
+
+        - Regular users see only their own devices/sessions.
+        - Admins see the 100 most recently active sessions across all users
+          for centralized incident response.
+        """
+        with database() as db:
+            if is_admin():
+                rows = db.all(
+                    'SELECT s.*, u.username FROM user_sessions s '
+                    'JOIN users u ON u.id = s.user_id '
+                    'WHERE s.revoked=FALSE ORDER BY s.last_seen DESC LIMIT 100'
+                )
+            else:
+                rows = db.all(
+                    'SELECT s.*, u.username FROM user_sessions s '
+                    'JOIN users u ON u.id = s.user_id '
+                    'WHERE s.user_id=%s AND s.revoked=FALSE ORDER BY s.last_seen DESC',
+                    (g.user['id'],),
+                )
+        return render_template('sessions.html', sessions=rows, current_sid=session.get('sid'))
+
+    @app.post('/sessions/<sid>/revoke')
+    @login_required
+    def revoke_session(sid):
+        """Immediately revoke a single session server-side (kill-switch).
+
+        Authorization: Users may revoke only their own sessions; admins may
+        revoke any user's session. Protected by CSRF token in `protect_request()`.
+        """
+        with database() as db:
+            row = db.one('SELECT * FROM user_sessions WHERE id=%s', (sid,))
+            if not row:
+                abort(404)
+            if not is_admin() and row['user_id'] != g.user['id']:
+                abort(403)
+            db.execute('UPDATE user_sessions SET revoked=TRUE WHERE id=%s', (sid,))
+            audit(db, 'Unieważniono sesję', detail=f"IP: {row['ip']}")
+        flash('Sesja została zakończona.', 'info')
+        return redirect(url_for('active_sessions'))
+    
     # ==========================================================================
     # 7. REPORT CRUD & ADMIN MODERATION
     # ==========================================================================

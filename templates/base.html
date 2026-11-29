@@ -95,6 +95,10 @@
         <a class="{{ 'active' if request.endpoint=='add_report' }}" href="{{ url_for('add_report') }}">
           {{ icon('plus') }}<span>Nowe zgłoszenie</span>
         </a>
+	{# Session monitoring & remote revocation page (available to all authenticated users). #}
+	<a class="{{ 'active' if request.endpoint=='active_sessions' }}" href="{{ url_for('active_sessions') }}">
+  	  {{ icon('shield') }}<span>Aktywne sesje</span>
+	</a>
       {% endif %}
 
       {# Admin-only links: `admin` is injected globally by app.py's context_processor.

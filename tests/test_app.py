@@ -255,3 +255,24 @@ def test_idempotent_database_init(app):
         with database() as db:
             assert db.one('SELECT COUNT(*) AS n FROM users')['n']==2
             assert db.one('SELECT COUNT(*) AS n FROM reports')['n']==4
+
+def test_session_monitoring_revocation_and_anomaly(app, client):
+    """Verify server-side session tracking, IP/UA anomaly auditing, and remote kill-switch."""
+    # 1. User logs in and can view their active session on `/sessions`.
+    login(client)
+    assert client.get('/sessions').status_code == 200
+    with client.session_transaction() as sess:
+        sid = sess['sid']
+
+    # 2. Reusing the session cookie with a different User-Agent triggers an audit event.
+    assert client.get('/my-reports', headers={'User-Agent': 'EvilBot/1.0'}).status_code == 200
+
+    # 3. Admin remotely revokes the user's session via the kill-switch endpoint.
+    admin_client = app.test_client()
+    login(admin_client, 'admin', 'CyberDeskAdmin!2026')
+    assert post(admin_client, f'/sessions/{sid}/revoke').status_code == 302
+
+    # 4. The revoked cookie is immediately rejected (redirected to `/login`)
+    #    and the anomaly event is visible in the admin audit log.
+    assert client.get('/my-reports').status_code == 302
+    assert 'Zmiana IP/UA w sesji' in admin_client.get('/admin/audit').text
