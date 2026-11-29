@@ -101,7 +101,7 @@ def database():
         # - timezone=UTC ensures timestamps are stored consistently regardless of server locale.
         # Enforce TLS on AWS RDS (`DB_SSLMODE=require`), while defaulting to
         # `prefer` so local Docker Compose works without custom Postgres certs.
-        options = dict(cursor_factory=RealDictCursor, connect_timeout=10, options='-c timezone=UTC', sslmode=os.environ.get('DB_SSLMODE', 'prefer')
+        options = dict(cursor_factory=RealDictCursor, connect_timeout=10, options='-c timezone=UTC', sslmode=os.environ.get('DB_SSLMODE', 'prefer'))
         if current_app.config['DATABASE_URL']:
             conn = psycopg2.connect(current_app.config['DATABASE_URL'], **options)
         else:
