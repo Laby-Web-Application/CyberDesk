@@ -648,6 +648,7 @@ def create_app(test_config=None):
             # CSRF token so any pre-authentication token becomes invalid.
             session.clear()
             session['user_id'] = user['id']
+            session['sid'] = sid
             session.permanent = True
             csrf_token()
             flash('Zalogowano pomyślnie.', 'success')
