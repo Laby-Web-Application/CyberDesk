@@ -669,6 +669,50 @@ def create_app(test_config=None):
         session.clear()
         flash('Wylogowano.', 'info')
         return redirect(url_for('index'))
+
+    @app.get('/sessions')
+    @login_required
+    def active_sessions():
+        """Display active (non-revoked) sessions.
+
+        - Regular users see only their own devices/sessions.
+        - Admins see the 100 most recently active sessions across all users
+          for centralized incident response.
+        """
+        with database() as db:
+            if is_admin():
+                rows = db.all(
+                    'SELECT s.*, u.username FROM user_sessions s '
+                    'JOIN users u ON u.id = s.user_id '
+                    'WHERE s.revoked=FALSE ORDER BY s.last_seen DESC LIMIT 100'
+                )
+            else:
+                rows = db.all(
+                    'SELECT s.*, u.username FROM user_sessions s '
+                    'JOIN users u ON u.id = s.user_id '
+                    'WHERE s.user_id=%s AND s.revoked=FALSE ORDER BY s.last_seen DESC',
+                    (g.user['id'],),
+                )
+        return render_template('sessions.html', sessions=rows, current_sid=session.get('sid'))
+
+    @app.post('/sessions/<sid>/revoke')
+    @login_required
+    def revoke_session(sid):
+        """Immediately revoke a single session server-side (kill-switch).
+
+        Authorization: Users may revoke only their own sessions; admins may
+        revoke any user's session. Protected by CSRF token in `protect_request()`.
+        """
+        with database() as db:
+            row = db.one('SELECT * FROM user_sessions WHERE id=%s', (sid,))
+            if not row:
+                abort(404)
+            if not is_admin() and row['user_id'] != g.user['id']:
+                abort(403)
+            db.execute('UPDATE user_sessions SET revoked=TRUE WHERE id=%s', (sid,))
+            audit(db, 'Unieważniono sesję', detail=f"IP: {row['ip']}")
+        flash('Sesja została zakończona.', 'info')
+        return redirect(url_for('active_sessions'))
     
     # ==========================================================================
     # 7. REPORT CRUD & ADMIN MODERATION
