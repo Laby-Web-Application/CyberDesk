@@ -1,0 +1,87 @@
+{# =============================================================================
+   CyberDesk Active Sessions Monitor & Kill-Switch (templates/sessions.html)
+   Used by: ALL environments
+
+   Rendered by: `active_sessions()` in app.py (`/sessions`, `@login_required`)
+   Receives:
+     - `sessions`    : Active (non-revoked) rows from `user_sessions`
+     - `current_sid` : The viewer's own session ID (highlighted as "Bieżąca sesja")
+
+   Security Guarantees:
+     - Scope Isolation: Regular users only receive their own sessions from app.py;
+       admins see all active sessions across the platform.
+     - XSS Defense: `s.ip`, `s.user_agent`, and `s.username` are auto-escaped
+       by Jinja2 (critical because User-Agent headers are attacker-controlled).
+     - CSRF & CSP Defense: Each revocation button is a POST form with `{{ csrf() }}`
+       and uses `data-confirm` (handled externally by `static/app.js`).
+   ============================================================================= #}
+
+{% extends 'base.html' %}
+
+{% block title %}Aktywne sesje{% endblock %}
+{% block breadcrumb %}Aktywne sesje{% endblock %}
+
+{% block content %}
+  <div class="page-heading">
+    <div>
+      <div class="eyebrow">BEZPIECZEŃSTWO KONTA</div>
+      <h1>{{ 'Monitoring aktywnych sesji' if admin else 'Twoje aktywne sesje' }}</h1>
+      <p>Podgląd zalogowanych urządzeń i możliwość natychmiastowego zakończenia wybranej sesji.</p>
+    </div>
+  </div>
+
+  <section class="panel">
+    <div class="table-scroll">
+      <table class="reports-table audit-table">
+        <thead>
+          <tr>
+            {# Username column is shown only in the global admin monitoring view. #}
+            {% if admin %}<th>Użytkownik</th>{% endif %}
+            <th>Adres IP</th>
+            <th>Przeglądarka (User-Agent)</th>
+            <th>Zalogowano</th>
+            <th>Ostatnia aktywność</th>
+            <th>Akcja</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in sessions %}
+            <tr>
+              {% if admin %}<td><strong>{{ s.username }}</strong></td>{% endif %}
+              <td>
+                <code>{{ s.ip }}</code>
+                {# Visually mark the viewer's own browser session so they don't
+                   accidentally log themselves out while revoking another device. #}
+                {% if s.id == current_sid %}
+                  <span class="pending-label">Bieżąca sesja</span>
+                {% endif %}
+              </td>
+              <td>{{ s.user_agent }}</td>
+              {# `shortdate` converts UTC timestamps to Europe/Warsaw local time. #}
+              <td>{{ s.created_at|shortdate }}</td>
+              <td>{{ s.last_seen|shortdate }}</td>
+              <td>
+                <form method="post"
+                      action="{{ url_for('revoke_session', sid=s.id) }}"
+                      data-confirm="Zakończyć tę sesję?">
+                  {{ csrf() }}
+                  <button class="text-button danger-text">Zakończ</button>
+                </form>
+              </td>
+            </tr>
+          {% else %}
+            {# Fallback shown if no active sessions match the query. #}
+            <tr>
+              <td colspan="{{ 6 if admin else 5 }}">
+                <div class="empty-state">
+                  {{ icon('shield') }}
+                  <h3>Brak aktywnych sesji</h3>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
