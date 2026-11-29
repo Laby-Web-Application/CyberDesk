@@ -342,13 +342,39 @@ def create_app(test_config=None):
                 abort(400, description='Formularz wygasł lub brakuje tokenu CSRF. Odśwież stronę i spróbuj ponownie.')
 
         # 2. Live Identity & Role Lookup: Never trust a `role` stored in a cookie.
-        #    Fetch the user's current role from PostgreSQL on every request so
-        #    revoking admin rights or deleting a user takes effect immediately.
-        if session.get('user_id'):
+        # Fetch the user's current role from PostgreSQL on every request so
+        # revoking admin rights or deleting a user takes effect immediately.
+        # Server-side session check: both `user_id` and opaque `sid` must match
+        # an active (non-revoked) row in `user_sessions`. This guarantees that
+        # revoking a session takes effect immediately on the very next request,
+        # even if an attacker still holds a valid signed Flask cookie.
+        if session.get('user_id') and session.get('sid'):
+            ip = (request.remote_addr or 'unknown')[:64]
+            ua = (request.headers.get('User-Agent', 'unknown'))[:255]
             with database() as db:
-                g.user = db.one('SELECT id,username,role FROM users WHERE id=%s', (session['user_id'],))
-            if not g.user:
-                session.clear()
+                row = db.one(
+                    'SELECT s.ip, s.user_agent, u.id, u.username, u.role '
+                    'FROM user_sessions s JOIN users u ON u.id = s.user_id '
+                    'WHERE s.id=%s AND s.user_id=%s AND s.revoked=FALSE',
+                    (session['sid'], session['user_id']),
+                )
+                if row:
+                    g.user = {'id': row['id'], 'username': row['username'], 'role': row['role']}
+                    # Anomaly detection: log IP or User-Agent shifts to `audit_events`
+                    # (possible cookie theft) without hard-blocking legitimate mobile
+                    # network switches.
+                    if row['ip'] != ip or row['user_agent'] != ua:
+                        audit(db, 'Zmiana IP/UA w sesji', detail=f"{row['ip']} -> {ip}")
+                    db.execute(
+                        'UPDATE user_sessions SET last_seen=CURRENT_TIMESTAMP, ip=%s, user_agent=%s WHERE id=%s',
+                        (ip, ua, session['sid']),
+                    )
+                else:
+                    # Session was revoked or user was deleted; drop the stale cookie.
+                    session.clear()
+        elif session.get('user_id'):
+            # Legacy/incomplete cookie without a server-side `sid`; force re-login.
+            session.clear()
 
     # --------------------------------------------------------------------------
     # GLOBAL POST-REQUEST SECURITY HEADERS
