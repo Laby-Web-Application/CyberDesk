@@ -443,6 +443,8 @@ Resources:
             comment: WAFv2 is attached at the REGIONAL ALB origin to keep a single eu-north-1 stack.
           - id: CKV_AWS_86
             comment: Access logging to S3 omitted for demo cost control; WAF & ALB logs capture requests.
+          - id: CKV_AWS_174
+            comment: Default CloudFront certificate does not support custom MinimumProtocolVersion without a us-east-1 ACM cert.
           - id: CKV_AWS_310
             comment: Origin failover not required; ALB already spans multiple AZs.
           - id: CKV_AWS_374
