@@ -388,6 +388,11 @@ def create_app(test_config=None):
             'X-Content-Type-Options': 'nosniff',     # Prevent MIME-type sniffing
             'X-Frame-Options': 'SAMEORIGIN',         # Prevent Clickjacking
             'Referrer-Policy': 'same-origin',        # Don't leak internal URLs externally
+            # Disable unused browser hardware/payment APIs to reduce attack surface.
+            'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=(), usb=()',
+            # Isolate browsing context and block cross-origin resource embedding (Spectre/XS-Leaks defense).
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Resource-Policy': 'same-origin',
             # Strict Content Security Policy: blocks inline <script> and external CDNs
             'Content-Security-Policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
         })
