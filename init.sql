@@ -111,6 +111,35 @@ CREATE TABLE IF NOT EXISTS audit_events (
     detail TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+-- =============================================================================
+-- Server-Side Session Registry (user_sessions)
+-- Overcomes the limitation of stateless Flask cookies by storing an opaque
+-- session ID (sid) in the database. Enables:
+--   1. Active session monitoring (IP, User-Agent, last activity timestamp)
+--   2. Anomaly detection when a session's IP or User-Agent changes mid-session
+--   3. Immediate remote revocation (kill-switch for stolen session cookies)
+-- ON DELETE CASCADE ensures sessions are cleaned up if a user account is removed.
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS user_sessions (
+ id VARCHAR(64) PRIMARY KEY,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ ip VARCHAR(64) NOT NULL,
+ user_agent VARCHAR(255) NOT NULL,
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ revoked BOOLEAN NOT NULL DEFAULT FALSE
+);
+-- Accelerates per-user lookups on `/sessions` and session revocation queries.
+CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions (user_id);
+
+
+
+
+
+
+
+
+
 
 
 
