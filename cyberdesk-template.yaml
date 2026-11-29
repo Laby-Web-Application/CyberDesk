@@ -320,9 +320,179 @@ Resources:
             Protocol: HTTPS
             Port: '443'
             StatusCode: HTTP_301
+  # ============================================================================
+  # 7. L7 ENVIRONMENT SECURITY: AWS WAFv2 (WAF, IPS, Anti-Bot, L7 Anti-DDoS)
+  # ============================================================================
+  CyberDeskWebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub '${AWS::StackName}-web-acl'
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: CyberDeskWebACL
+      Rules:
+        # 1. L7 Anti-DDoS: Rate-based rule blocking >300 requests per 5 min per IP
+        - Name: RateLimitAntiDDoS
+          Priority: 1
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 300
+              AggregateKeyType: IP
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: RateLimitAntiDDoS
+
+        # 2. Anti-Bot / Threat Intel: Blocks known botnets & malicious IP sources
+        - Name: AWSManagedRulesAmazonIpReputationList
+          Priority: 2
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesAmazonIpReputationList
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesAmazonIpReputationList
+
+        # 3. WAF / IPS: OWASP Top 10 Core Rule Set (XSS, LFI/RFI, bad User-Agents)
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 3
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesCommonRuleSet
+
+        # 4. WAF / IPS: SQL Injection Protection
+        - Name: AWSManagedRulesSQLiRuleSet
+          Priority: 4
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesSQLiRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesSQLiRuleSet
+
+        # 5. WAF / IPS: Known Bad Inputs (Log4j, path traversal, CVE exploits)
+        - Name: AWSManagedRulesKnownBadInputsRuleSet
+          Priority: 5
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesKnownBadInputsRuleSet
+
+  # Attach WAFv2 directly to the public Application Load Balancer
+  CyberDeskWebACLAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties:
+      ResourceArn: !Ref ALB
+      WebACLArn: !GetAtt CyberDeskWebACL.Arn
+
+  # CloudWatch Log Group for WAFv2 (must start with `aws-waf-logs-`)
+  CyberDeskWafLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Demo stack uses default CloudWatch Logs encryption instead of a customer-managed KMS key.
+    Properties:
+      LogGroupName: !Sub 'aws-waf-logs-${AWS::StackName}'
+      RetentionInDays: 14
+
+  CyberDeskWafLogging:
+    Type: AWS::WAFv2::LoggingConfiguration
+    Properties:
+      ResourceArn: !GetAtt CyberDeskWebACL.Arn
+      LogDestinationConfigs:
+        - !GetAtt CyberDeskWafLogGroup.Arn
+
+  # ============================================================================
+  # 8. L7 ENVIRONMENT SECURITY: AWS CloudFront CDN
+  # ============================================================================
+  CyberDeskCDN:
+    Type: AWS::CloudFront::Distribution
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_68
+            comment: WAFv2 is attached at the REGIONAL ALB origin to keep a single eu-north-1 stack.
+          - id: CKV_AWS_86
+            comment: Access logging to S3 omitted for demo cost control; WAF & ALB logs capture requests.
+          - id: CKV_AWS_310
+            comment: Origin failover not required; ALB already spans multiple AZs.
+          - id: CKV_AWS_374
+            comment: Geo-restriction not required for public demo app.
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName} CDN (edge caching for /static/*, pass-through for Flask)'
+        HttpVersion: http2and3
+        Origins:
+          - Id: CyberDeskALB
+            DomainName: !Ref DomainName
+            CustomOriginConfig:
+              HTTPSPort: 443
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols:
+                - TLSv1.2
+        # Default behavior: dynamic Flask app (no caching, forward cookies/headers/query strings)
+        DefaultCacheBehavior:
+          TargetOriginId: CyberDeskALB
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # AWS Managed Policies: CachingDisabled + AllViewer
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+        # Cache static assets (/static/style.css, /static/app.js) at CloudFront edge locations
+        CacheBehaviors:
+          - PathPattern: /static/*
+            TargetOriginId: CyberDeskALB
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            # AWS Managed Policy: CachingOptimized
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+
+  # ============================================================================
+  # 9. L7 ENVIRONMENT SECURITY: Amazon GuardDuty (IDS)
+  # ============================================================================
+  CyberDeskGuardDuty:
+    Type: AWS::GuardDuty::Detector
+    Condition: CreateGuardDuty
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: FIFTEEN_MINUTES
 
   # ----------------------------------------------------------------------------
-  # 7. SECRETS MANAGER (Auto-Generated Credentials — Zero Hardcoded Passwords)
+  # 10. SECRETS MANAGER (Auto-Generated Credentials — Zero Hardcoded Passwords)
   # ----------------------------------------------------------------------------
   # 1) Schema owner / RDS master credentials (used ONLY by bootstrap_db.py at boot)
   DbAdminSecret:
@@ -377,7 +547,7 @@ Resources:
 # ==============================================================================
 
   # ----------------------------------------------------------------------------
-  # 8. EC2 INSTANCE IAM ROLE (Least Privilege — Zero SSH / Zero Static Keys)
+  # 11. EC2 INSTANCE IAM ROLE (Least Privilege — Zero SSH / Zero Static Keys)
   # ----------------------------------------------------------------------------
   InstanceRole:
     Type: AWS::IAM::Role
@@ -429,7 +599,7 @@ Resources:
       Roles: [!Ref InstanceRole]
 
   # ----------------------------------------------------------------------------
-  # 9. TIER 2: EC2 LAUNCH TEMPLATE & EMBEDDED DEPLOY SCRIPT
+  # 12. TIER 2: EC2 LAUNCH TEMPLATE & EMBEDDED DEPLOY SCRIPT
   # ----------------------------------------------------------------------------
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
@@ -564,7 +734,7 @@ Resources:
             /usr/local/bin/cyberdesk-deploy.sh || echo "Pierwsze wdrozenie nieudane - zrobi to pipeline"
 
   # ----------------------------------------------------------------------------
-  # 10. AUTO SCALING GROUP & CPU TARGET TRACKING
+  # 13. AUTO SCALING GROUP & CPU TARGET TRACKING
   # ----------------------------------------------------------------------------
   ASG:
     Type: AWS::AutoScaling::AutoScalingGroup
@@ -606,7 +776,7 @@ Resources:
         TargetValue: 60
 
   # ----------------------------------------------------------------------------
-  # 11. TIER 3: AMAZON RDS POSTGRESQL 15 (MULTI-AZ, PRIVATE & ENCRYPTED)
+  # 14. TIER 3: AMAZON RDS POSTGRESQL 15 (MULTI-AZ, PRIVATE & ENCRYPTED)
   # ----------------------------------------------------------------------------
   DBSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
@@ -656,7 +826,7 @@ Resources:
       DeletionProtection: false
 
   # ----------------------------------------------------------------------------
-  # 12. AUTOMATED TLS CERTIFICATE (ACM) & DNS RECORD (ROUTE 53)
+  # 15. AUTOMATED TLS CERTIFICATE (ACM) & DNS RECORD (ROUTE 53)
   # ----------------------------------------------------------------------------
   # Automatically creates the DNS validation CNAME in Route 53 and renews TLS certs.
   SSLCertificate:
@@ -681,7 +851,7 @@ Resources:
         EvaluateTargetHealth: true
 
 # ------------------------------------------------------------------------------
-# 13. STACK OUTPUTS
+# 16. STACK OUTPUTS
 # ------------------------------------------------------------------------------
 Outputs:
   AppURL:
@@ -692,3 +862,6 @@ Outputs:
     Value: !GetAtt ALB.DNSName
   AutoScalingGroupName:
     Value: !Ref ASG
+  CloudFrontURL:
+    Description: AWS CloudFront CDN endpoint in front of CyberDesk
+    Value: !Sub 'https://${CyberDeskCDN.DomainName}'
