@@ -64,9 +64,15 @@ Parameters:
     Default: 'false'
     AllowedValues: ['true', 'false']
     Description: Set to true to enable Amazon GuardDuty IDS in this region (set false if already enabled in the account).
+  EnableCloudFront:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Set to true once AWS Support verifies the account for CloudFront.
 
 Conditions:
   CreateGuardDuty: !Equals [!Ref EnableGuardDuty, 'true']
+  CreateCloudFront: !Equals [!Ref EnableCloudFront, 'true']
 
 Resources:
   # ----------------------------------------------------------------------------
@@ -436,6 +442,7 @@ Resources:
   # ============================================================================
   CyberDeskCDN:
     Type: AWS::CloudFront::Distribution
+    Condition: CreateCloudFront
     Metadata:
       checkov:
         skip:
@@ -865,5 +872,6 @@ Outputs:
   AutoScalingGroupName:
     Value: !Ref ASG
   CloudFrontURL:
+    Condition: CreateCloudFront
     Description: AWS CloudFront CDN endpoint in front of CyberDesk
     Value: !Sub 'https://${CyberDeskCDN.DomainName}'
