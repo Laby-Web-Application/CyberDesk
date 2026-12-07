@@ -95,6 +95,50 @@ Resources:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref IGW
 
+  VPCFlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: Domyslne szyfrowanie CloudWatch Logs (kontrola kosztow demo)
+    Properties:
+      LogGroupName: !Sub '/aws/vpc/flowlogs-${AWS::StackName}'
+      RetentionInDays: 7
+
+  VPCFlowLogRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: vpc-flow-logs-publish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
+                Resource: !GetAtt VPCFlowLogGroup.Arn
+
+  VPCFlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: !Ref VPC
+      ResourceType: VPC
+      TrafficType: REJECT
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref VPCFlowLogGroup
+      DeliverLogsPermissionArn: !GetAtt VPCFlowLogRole.Arn
+
   # ----------------------------------------------------------------------------
   # 3. SUBNETS ACROSS 2 AVAILABILITY ZONES (High Availability)
   # ----------------------------------------------------------------------------
@@ -792,6 +836,16 @@ Resources:
     Properties:
       DBSubnetGroupDescription: Prywatne podsieci dla RDS
       SubnetIds: [!Ref DBSubnetA, !Ref DBSubnetB]
+  
+  DBParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: CIS PostgreSQL hardening - wymuszenie SSL i logowania polaczen
+      Family: postgres15
+      Parameters:
+        rds.force_ssl: '1'
+        log_connections: '1'
+        log_disconnections: '1'
 
   RDSDatabase:
     Type: AWS::RDS::DBInstance
@@ -827,6 +881,7 @@ Resources:
       # from Secrets Manager without ever exposing it in logs or templates.
       MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbAdminSecret}::password}}'
       DBSubnetGroupName: !Ref DBSubnetGroup
+      DBParameterGroupName: !Ref DBParameterGroup
       VPCSecurityGroups: [!Ref DBSG]
       PubliclyAccessible: false       # Strictly private — reachable only from AppSG
       AutoMinorVersionUpgrade: true
