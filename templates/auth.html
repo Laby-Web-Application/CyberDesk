@@ -1,10 +1,131 @@
-{% extends 'base.html' %}{% block title %}{{ 'Rejestracja' if mode=='register' else 'Logowanie' }}{% endblock %}
+{# =============================================================================
+   CyberDesk Login & Registration Page (templates/auth.html)
+   Used by: ALL environments
+
+   Dual-Purpose Template:
+     - Login mode    (`mode == 'login'`)    -> rendered by `login()` (`/login`)
+     - Register mode (`mode == 'register'`) -> rendered by `register()` (`/register`)
+
+   Key Security & UX Patterns:
+     - CSRF Protection: `{{ csrf() }}` embeds the session token validated
+       globally by `protect_request()` in app.py.
+     - CSP-Compliant JS Hook: The password visibility button uses
+       `class="password-toggle"` and `data-target="password"`, wired up
+       externally in `static/app.js` (no inline `onclick` handlers).
+     - Password Handling: `maxlength="128"` mirrors the server-side CPU DoS
+       cap in `app.py`; passwords are never repopulated after a failed POST
+       (only `username` is preserved).
+     - Demo Credentials Gate: Test account hints render ONLY when `DEMO_MODE=1`
+       (`demo`) and `mode == 'login'`.
+   ============================================================================= #}
+
+{% extends 'base.html' %}
+
+{% block title %}{{ 'Rejestracja' if mode=='register' else 'Logowanie' }}{% endblock %}
 {% block breadcrumb %}{{ 'Utwórz konto' if mode=='register' else 'Logowanie' }}{% endblock %}
-{% block content %}<div class="auth-layout"><section class="auth-intro"><div class="eyebrow">TWÓJ WKŁAD W BEZPIECZEŃSTWO</div><h1>Małe zgłoszenie.<br>Duża różnica.</h1><p>Pomóż wykrywać problemy, dziel się wiedzą i obserwuj, jak zgłoszenia zamieniają się w rozwiązania.</p><div class="auth-features"><p>{{ icon('check-circle') }} Wszystkie zgłoszenia w jednym miejscu</p><p>{{ icon('check-circle') }} Przejrzysty status każdej podatności</p><p>{{ icon('check-circle') }} Współpraca i moderowana dyskusja</p></div><div class="auth-graphic">{{ icon('shield') }}<span>CyberDesk</span><small>Zgłaszaj. Analizuj. Naprawiaj.</small></div></section>
-<section class="panel auth-card"><span class="auth-lock">{{ icon('login') }}</span><h2>{{ 'Utwórz konto' if mode=='register' else 'Witaj ponownie' }}</h2><p class="muted">{{ 'Zacznij zgłaszać podatności w projekcie.' if mode=='register' else 'Zaloguj się do swojej przestrzeni CyberDesk.' }}</p>
-<form method="post" action="{{ url_for(mode) }}" class="stack-form">{{ csrf() }}<div><label for="username">Login</label><input id="username" name="username" required minlength="3" maxlength="50" autocomplete="username" value="{{ request.form.get('username','') }}" placeholder="Twój login">{% if mode=='register' %}<small>3–50 znaków: litery a–z, cyfry, kropka, - lub _.</small>{% endif %}</div>
-<div><label for="password">Hasło</label><div class="password-field"><input id="password" type="password" name="password" required maxlength="128" {% if mode=='register' %}minlength="10" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %} placeholder="{{ 'Minimum 10 znaków' if mode=='register' else 'Twoje hasło' }}"><button type="button" class="password-toggle" aria-label="Pokaż hasło" data-target="password">{{ icon('eye') }}</button></div></div>
-{% if mode=='register' %}<div><label for="confirm_password">Powtórz hasło</label><input id="confirm_password" type="password" name="confirm_password" required minlength="10" maxlength="128" autocomplete="new-password" placeholder="Wpisz hasło ponownie"></div>{% endif %}
-<button class="button button-primary full-width">{{ 'Zarejestruj się' if mode=='register' else 'Zaloguj się' }} {{ icon('arrow-right') }}</button></form>
-<p class="auth-switch">{{ 'Masz już konto?' if mode=='register' else 'Nie masz konta?' }} <a href="{{ url_for('login' if mode=='register' else 'register') }}">{{ 'Zaloguj się' if mode=='register' else 'Utwórz konto' }}</a></p>
-{% if demo and mode=='login' %}<details class="demo-accounts" open><summary>Konta demonstracyjne</summary><dl><dt>Administrator</dt><dd><code>admin</code> / <code>CyberDeskAdmin!2026</code></dd><dt>Użytkownik</dt><dd><code>user</code> / <code>CyberDeskUser!2026</code></dd></dl><p>Możesz też utworzyć własne konto.</p></details>{% endif %}</section></div>{% endblock %}
+
+{% block content %}
+  <div class="auth-layout">
+    {# -------------------------------------------------------------------------
+       LEFT COLUMN: MARKETING / PLATFORM OVERVIEW (Hidden on narrow screens)
+       ------------------------------------------------------------------------- #}
+    <section class="auth-intro">
+      <div class="eyebrow">TWÓJ WKŁAD W BEZPIECZEŃSTWO</div>
+      <h1>Małe zgłoszenie.<br>Duża różnica.</h1>
+      <p>Pomóż wykrywać problemy, dziel się wiedzą i obserwuj, jak zgłoszenia zamieniają się w rozwiązania.</p>
+
+      <div class="auth-features">
+        <p>{{ icon('check-circle') }} Wszystkie zgłoszenia w jednym miejscu</p>
+        <p>{{ icon('check-circle') }} Przejrzysty status każdej podatności</p>
+        <p>{{ icon('check-circle') }} Współpraca i moderowana dyskusja</p>
+      </div>
+
+      <div class="auth-graphic">
+        {{ icon('shield') }}
+        <span>CyberDesk</span>
+        <small>Zgłaszaj. Analizuj. Naprawiaj.</small>
+      </div>
+    </section>
+
+    {# -------------------------------------------------------------------------
+       RIGHT COLUMN: AUTHENTICATION FORM CARD
+       ------------------------------------------------------------------------- #}
+    <section class="panel auth-card">
+      <span class="auth-lock">{{ icon('login') }}</span>
+      <h2>{{ 'Utwórz konto' if mode=='register' else 'Witaj ponownie' }}</h2>
+      <p class="muted">{{ 'Zacznij zgłaszać podatności w projekcie.' if mode=='register' else 'Zaloguj się do swojej przestrzeni CyberDesk.' }}</p>
+
+      {# `url_for(mode)` resolves to `/login` or `/register` dynamically. #}
+      <form method="post" action="{{ url_for(mode) }}" class="stack-form">
+        {{ csrf() }}
+
+        <div>
+          <label for="username">Login</label>
+          {# Preserves the typed username on HTTP 400/401/429 so the user doesn't
+             have to retype it; server-side regex in app.py enforces the allowlist. #}
+          <input id="username" name="username" required minlength="3" maxlength="50"
+                 autocomplete="username"
+                 value="{{ request.form.get('username','') }}"
+                 placeholder="Twój login">
+          {% if mode=='register' %}
+            <small>3–50 znaków: litery a–z, cyfry, kropka, - lub _.</small>
+          {% endif %}
+        </div>
+
+        <div>
+          <label for="password">Hasło</label>
+          <div class="password-field">
+            {# Uses `autocomplete="new-password"` on registration and `current-password`
+               on login so password managers fill/generate credentials accurately.
+               `minlength="10"` is enforced only on registration (not login). #}
+            <input id="password" type="password" name="password" required maxlength="128"
+                   {% if mode=='register' %}minlength="10" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}
+                   placeholder="{{ 'Minimum 10 znaków' if mode=='register' else 'Twoje hasło' }}">
+            {# `type="button"` prevents clicking the eye icon from submitting the form.
+               Toggled by `static/app.js` via `data-target="password"`. #}
+            <button type="button" class="password-toggle" aria-label="Pokaż hasło" data-target="password">
+              {{ icon('eye') }}
+            </button>
+          </div>
+        </div>
+
+        {# Password confirmation field shown only during account creation. #}
+        {% if mode=='register' %}
+          <div>
+            <label for="confirm_password">Powtórz hasło</label>
+            <input id="confirm_password" type="password" name="confirm_password" required
+                   minlength="10" maxlength="128" autocomplete="new-password"
+                   placeholder="Wpisz hasło ponownie">
+          </div>
+        {% endif %}
+
+        <button class="button button-primary full-width">
+          {{ 'Zarejestruj się' if mode=='register' else 'Zaloguj się' }} {{ icon('arrow-right') }}
+        </button>
+      </form>
+
+      {# Mode switcher link between `/login` and `/register`. #}
+      <p class="auth-switch">
+        {{ 'Masz już konto?' if mode=='register' else 'Nie masz konta?' }}
+        <a href="{{ url_for('login' if mode=='register' else 'register') }}">
+          {{ 'Zaloguj się' if mode=='register' else 'Utwórz konto' }}
+        </a>
+      </p>
+
+      {# Demo credentials block: shown only when DEMO_MODE=1 on the login page.
+         Disabled in production by setting `DEMO_MODE=0` in GitHub Variables. #}
+      {% if demo and mode=='login' %}
+        <details class="demo-accounts" open>
+          <summary>Konta demonstracyjne</summary>
+          <dl>
+            <dt>Administrator</dt>
+            <dd><code>admin</code> / <code>CyberDeskAdmin!2026</code></dd>
+            <dt>Użytkownik</dt>
+            <dd><code>user</code> / <code>CyberDeskUser!2026</code></dd>
+          </dl>
+          <p>Możesz też utworzyć własne konto.</p>
+        </details>
+      {% endif %}
+    </section>
+  </div>
+{% endblock %}
