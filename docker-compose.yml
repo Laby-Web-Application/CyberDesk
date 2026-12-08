@@ -1,49 +1,120 @@
+# ==============================================================================
+# CyberDesk Local & CI Container Stack (docker-compose.yml)
+# Used by: Local Self-Hosted Development (`docker compose up --build`) AND
+#          CI DAST security scanning (OWASP ZAP in `.github/workflows/ci.yml`)
+#          (AWS Production uses `cyberdesk-template.yaml` + RDS instead.)
+#
+# Prerequisites:
+#   Run `python setup_local.py` once to generate `.env` (chmod 0600) with
+#   random `SECRET_KEY`, `ADMIN_DB_PASS`, and `APP_DB_PASS` values.
+#
+# Architecture:
+#   - `db`  : PostgreSQL 15 container (matches AWS RDS engine version).
+#   - `web` : Hardened Flask/Gunicorn container built from `./Dockerfile`,
+#             mirroring the exact runtime security flags used on AWS EC2.
+# ==============================================================================
+
 services:
+  # ----------------------------------------------------------------------------
+  # 1. POSTGRESQL DATABASE SERVICE
+  # ----------------------------------------------------------------------------
   db:
+    # Pinned to major version 15 to match Amazon RDS (`DBEngineVersion: '15'`).
     image: postgres:15
     environment:
+      # Schema owner account (used by `scripts/bootstrap_db.py` for DDL/migrations
+      # and idempotent creation of the restricted `cyberdesk_app` runtime role).
       POSTGRES_USER: cyberdesk
+      # Fail-fast syntax (`:?`): Docker Compose aborts immediately with a helpful
+      # message if `.env` is missing or empty, preventing blank DB passwords.
       POSTGRES_PASSWORD: ${ADMIN_DB_PASS:?Run python setup_local.py}
       POSTGRES_DB: vulntrack
-      APP_DB_PASS: ${APP_DB_PASS:?Run python setup_local.py}
     volumes:
+      # Named Docker volume persists database files across container restarts.
       - pgdata:/var/lib/postgresql/data
-      - ./db-init.sh:/docker-entrypoint-initdb.d/db-init.sh:ro
+    # Verifies PostgreSQL is actually accepting connections (not just started)
+    # before `web` is allowed to boot.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U cyberdesk -d vulntrack"]
       interval: 3s
       timeout: 3s
       retries: 20
+    # Caps container logs at 30 MB total (3 x 10 MB) to prevent unbounded disk growth.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
-  
+
+  # ----------------------------------------------------------------------------
+  # 2. FLASK / GUNICORN WEB APPLICATION SERVICE
+  # ----------------------------------------------------------------------------
   web:
+    # Builds the local `./Dockerfile` (non-root UID 10001, patched Python 3.12-slim).
     build: .
+    # Bound strictly to loopback (`127.0.0.1`) so plain HTTP with `DEMO_MODE=1`
+    # and `COOKIE_SECURE=0` is never exposed to other devices on the local LAN.
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
+      # Docker Compose internal DNS resolves service name `db` to the Postgres container.
       DB_HOST: db
       DB_NAME: vulntrack
-      ADMIN_DB_PASS: ${ADMIN_DB_PASS}
-      APP_DB_PASS: ${APP_DB_PASS}
-      SECRET_KEY: ${SECRET_KEY}
+      # Used ONLY during startup by `entrypoint.sh` -> `scripts/bootstrap_db.py`,
+      # then immediately `unset` before Gunicorn launches.
+      ADMIN_DB_PASS: ${ADMIN_DB_PASS:?Run python setup_local.py}
+      # Runtime DML-only credentials for `cyberdesk_app` (SELECT/INSERT/UPDATE/DELETE).
+      APP_DB_PASS: ${APP_DB_PASS:?Run python setup_local.py}
+      # Flask session cookie signing key. Fail-fast prevents `app.py` from trying
+      # to write `instance/.session-key` onto the read-only root filesystem.
+      SECRET_KEY: ${SECRET_KEY:?Run python setup_local.py}
+      # Defaults to `1` locally so demo accounts/reports are seeded automatically.
       DEMO_MODE: ${DEMO_MODE:-1}
+      # Defaults to `0` locally because Compose serves plain HTTP (no TLS/ALB).
+      # In AWS (`cyberdesk-template.yaml`), this is set to `1` alongside `TRUST_PROXY=1`.
+      # Note: `TRUST_PROXY` is intentionally omitted here so clients cannot spoof X-Forwarded-For.
       COOKIE_SECURE: ${COOKIE_SECURE:-0}
+    # Waits for `db`'s `pg_isready` healthcheck to pass before starting `web`.
     depends_on:
       db:
         condition: service_healthy
+    # Uses Python's stdlib `urllib.request` (since `curl` is not installed in
+    # `python:3.12-slim`) to verify Flask + PostgreSQL (`SELECT 1`) via `/health`.
+    # `start_period: 30s` gives `bootstrap_db.py` and Gunicorn time to initialize.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health',timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
+    # --------------------------------------------------------------------------
+    # CONTAINER RUNTIME HARDENING (Parity with AWS EC2 `cyberdesk-deploy.sh`)
+    # --------------------------------------------------------------------------
+    # Mounts the container root filesystem read-only so compromised code cannot
+    # modify `/app` or drop persistent files on disk.
     read_only: true
+    # Provides a small RAM-backed `/tmp` (16 MB) with execution, setuid, and
+    # device-node creation disabled.
     tmpfs:
       - /tmp:size=16M,noexec,nosuid,nodev
+    # Drops all Linux kernel capabilities (container runs as non-root UID 10001).
     cap_drop:
       - ALL
+    # Prevents processes from gaining extra privileges via setuid/setgid binaries.
     security_opt:
       - no-new-privileges:true
+    # Caps Gunicorn stdout access logs at 30 MB total (3 x 10 MB).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
+
+# ------------------------------------------------------------------------------
+# 3. PERSISTENT VOLUMES
+# ------------------------------------------------------------------------------
 volumes:
+  # Managed by Docker; delete with `docker compose down -v` for a clean DB wipe.
   pgdata:
