@@ -1,5 +1,5 @@
 # ==============================================================================
-# CyberDesk Main Production Stack (cyberdesk-template.yaml — Part 1 of 2)
+# CyberDesk Main Production Stack (cyberdesk-template.yaml)
 # Used by: AWS CLOUD ONLY (deployed by `.github/workflows/deploy.yml`)
 #
 # 3-Tier Network Architecture:
@@ -220,7 +220,7 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_260
-            comment: Port 80 otwarty wylacznie dla przekierowania 301 na HTTPS
+            comment: Port 80 is open exclusively for permanent 301 redirects to HTTPS.
     Properties:
       GroupDescription: HTTP (tylko przekierowanie) i HTTPS z internetu do ALB
       VpcId: !Ref VPC
@@ -271,7 +271,7 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_91
-            comment: Access logi ALB pominiete swiadomie - koszt S3 w projekcie studenckim
+            comment: ALB S3 access logs omitted intentionally to control demo stack costs.
     Properties:
       Subnets: [!Ref PubSubnetA, !Ref PubSubnetB]
       SecurityGroups: [!Ref ALBSG]
@@ -326,10 +326,10 @@ Resources:
             Protocol: HTTPS
             Port: '443'
             StatusCode: HTTP_301
-  # ============================================================================
+  # ----------------------------------------------------------------------------
   # 7. L7 ENVIRONMENT SECURITY: AWS WAFv2 (WAF, IPS, Anti-Bot, L7 Anti-DDoS)
-  # ============================================================================
-  CyberDeskWebACL:
+  # ----------------------------------------------------------------------------
+  CyberDeskWebACL: 
     Type: AWS::WAFv2::WebACL
     Properties:
       Name: !Sub '${AWS::StackName}-web-acl'
@@ -437,10 +437,10 @@ Resources:
       LogDestinationConfigs:
         - !GetAtt CyberDeskWafLogGroup.Arn
 
-  # ============================================================================
+  # ----------------------------------------------------------------------------
   # 8. L7 ENVIRONMENT SECURITY: AWS CloudFront CDN
-  # ============================================================================
-  CyberDeskCDN:
+  # ----------------------------------------------------------------------------
+  CyberDeskCDN: 
     Type: AWS::CloudFront::Distribution
     Condition: CreateCloudFront
     Metadata:
@@ -490,10 +490,10 @@ Resources:
             # AWS Managed Policy: CachingOptimized
             CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
 
-  # ============================================================================
+  # ----------------------------------------------------------------------------
   # 9. L7 ENVIRONMENT SECURITY: Amazon GuardDuty (IDS)
-  # ============================================================================
-  CyberDeskGuardDuty:
+  # ----------------------------------------------------------------------------
+  CyberDeskGuardDuty: 
     Type: AWS::GuardDuty::Detector
     Condition: CreateGuardDuty
     Properties:
@@ -510,7 +510,7 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_149
-            comment: Szyfrowanie kluczem zarzadzanym przez AWS (aws/secretsmanager) zamiast wlasnego KMS - koszt
+            comment: Encrypted with AWS-managed key (aws/secretsmanager) instead of a customer-managed KMS key for cost control.
     Properties:
       Description: CyberDesk - wlasciciel schematu / master RDS
       GenerateSecretString:
@@ -550,10 +550,6 @@ Resources:
         GenerateStringKey: secret_key
         PasswordLength: 64
         ExcludePunctuation: true
-# ==============================================================================
-# CyberDesk Main Production Stack (cyberdesk-template.yaml — Part 2 of 2)
-# Used by: AWS CLOUD ONLY (deployed by `.github/workflows/deploy.yml`)
-# ==============================================================================
 
   # ----------------------------------------------------------------------------
   # 11. EC2 INSTANCE IAM ROLE (Least Privilege — Zero SSH / Zero Static Keys)
