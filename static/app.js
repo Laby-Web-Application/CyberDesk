@@ -66,19 +66,3 @@ document.querySelectorAll('.password-toggle').forEach(button => {
   });
 });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
