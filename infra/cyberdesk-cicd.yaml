@@ -82,7 +82,7 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_136
-            comment: Szyfrowanie AES-256 zarzadzane przez AWS zamiast wlasnego KMS - koszt
+            comment: Uses AWS-managed AES-256 encryption instead of a customer-managed KMS key for cost control.
     Properties:
       RepositoryName: !Ref EcrRepositoryName
       # IMMUTABLE tags guarantee a deployed commit-SHA image can never be silently overwritten.
