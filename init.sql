@@ -97,7 +97,7 @@ CREATE INDEX IF NOT EXISTS login_attempts_last_attempt ON login_attempts (last_a
 -- 5. AUDIT_EVENTS TABLE (Admin Activity & Security Trail)
 -- ------------------------------------------------------------------------------
 -- Append-only log of key actions (report created, edited, approved, status
--- changed, deleted, comment added/deleted) shown on /admin/audit.
+-- changed, deleted, comment added/deleted, auth & session anomalies) shown on /admin/audit.
 CREATE TABLE IF NOT EXISTS audit_events (
     id SERIAL PRIMARY KEY,
     -- Username of the person who performed the action
@@ -107,63 +107,33 @@ CREATE TABLE IF NOT EXISTS audit_events (
     -- Optional reference to the affected report ID (NOT a foreign key, so audit
     -- records survive even after a report is deleted)
     report_id INTEGER,
-    -- Extra context (e.g. old status -> new status, or deleted report title)
+    -- Extra context (e.g. old status -> new status, IP address, or deleted report title)
     detail TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
--- =============================================================================
--- Server-Side Session Registry (user_sessions)
+
+-- ------------------------------------------------------------------------------
+-- 6. USER_SESSIONS TABLE (Server-Side Session Registry)
+-- ------------------------------------------------------------------------------
 -- Overcomes the limitation of stateless Flask cookies by storing an opaque
--- session ID (sid) in the database. Enables:
+-- session ID (`sid`) in the database. Enables:
 --   1. Active session monitoring (IP, User-Agent, last activity timestamp)
 --   2. Anomaly detection when a session's IP or User-Agent changes mid-session
 --   3. Immediate remote revocation (kill-switch for stolen session cookies)
--- ON DELETE CASCADE ensures sessions are cleaned up if a user account is removed.
--- =============================================================================
 CREATE TABLE IF NOT EXISTS user_sessions (
- id VARCHAR(64) PRIMARY KEY,
- user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- ip VARCHAR(64) NOT NULL,
- user_agent VARCHAR(255) NOT NULL,
- created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
- last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
- revoked BOOLEAN NOT NULL DEFAULT FALSE
+    -- Opaque URL-safe random session token generated on login (`secrets.token_urlsafe(32)`)
+    id VARCHAR(64) PRIMARY KEY,
+    -- Foreign key to `users.id` (ON DELETE CASCADE cleans up sessions if the user is removed)
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- Client IP address (resolved via ProxyFix behind AWS ALB)
+    ip VARCHAR(64) NOT NULL,
+    -- Truncated browser User-Agent string used for anomaly detection and UI display
+    user_agent VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- Kill-switch flag: once TRUE, `protect_request()` rejects the cookie immediately
+    revoked BOOLEAN NOT NULL DEFAULT FALSE
 );
--- Accelerates per-user lookups on `/sessions` and session revocation queries.
+
+-- Accelerates per-user lookups on `/sessions` and session revocation queries
 CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions (user_id);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
