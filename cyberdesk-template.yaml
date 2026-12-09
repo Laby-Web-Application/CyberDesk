@@ -660,7 +660,7 @@ Resources:
             #   2. This UserData script on fresh Auto Scaling boots (no arg -> reads SSM).
             cat > /usr/local/bin/cyberdesk-deploy.sh <<'DEPLOY'
             #!/bin/bash
-            # Uzycie: cyberdesk-deploy.sh [tag]   (bez tagu: aktualny tag z SSM Parameter Store)
+            # Usage: cyberdesk-deploy.sh [tag]  (without tag: reads current tag from SSM Parameter Store)
             set -euo pipefail
             # shellcheck source=/dev/null
             . /etc/cyberdesk/config
@@ -804,11 +804,11 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_161
-            comment: Uwierzytelnianie IAM do RDS wymagaloby zmian w aplikacji; haslo z Secrets Manager
+            comment: RDS IAM authentication would require app-level token rotation; credentials are managed via Secrets Manager.
           - id: CKV_AWS_118
-            comment: Enhanced Monitoring pominiety swiadomie - koszt
+            comment: RDS Enhanced Monitoring omitted intentionally to control demo stack costs.
           - id: CKV_AWS_157
-            comment: Multi-AZ jest domyslnie wlaczone; parametr pozwala wylaczyc na czas testow
+            comment: Multi-AZ is enabled by default; parameterized only to allow cheaper test runs. 
     Properties:
       Engine: postgres
       EngineVersion: !Ref DBEngineVersion
