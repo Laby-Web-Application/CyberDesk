@@ -1,7 +1,15 @@
-10020	FAIL	(Anti-clickjacking Header) - aplikacja wysyla X-Frame-Options i CSP frame-ancestors
+# OWASP ZAP Baseline DAST rule overrides (used by .github/workflows/ci.yml).
+# Format: <RuleID>\t<ACTION: FAIL|WARN|IGNORE>\t<Notes>
+10020	FAIL	(Anti-clickjacking Header) - app sends X-Frame-Options and CSP frame-ancestors
 10021	FAIL	(X-Content-Type-Options Header Missing)
 10038	FAIL	(Content Security Policy Header Not Set)
 10010	FAIL	(Cookie No HttpOnly Flag)
 10054	FAIL	(Cookie without SameSite Attribute)
-10011	IGNORE	(Cookie Without Secure Flag) - skan w CI idzie po HTTP; w AWS COOKIE_SECURE=1
-10035	IGNORE	(Strict-Transport-Security Header) - skan w CI idzie po HTTP; HSTS pokrywa tests/test_proxy.py
+10011	IGNORE	(Cookie Without Secure Flag) - CI DAST runs over HTTP; AWS sets COOKIE_SECURE=1
+10035	IGNORE	(Strict-Transport-Security Header) - CI DAST runs over HTTP; HSTS is verified in tests/test_proxy.py
+
+
+
+
+
+
