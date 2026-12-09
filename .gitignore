@@ -8,6 +8,7 @@ instance/
 __pycache__/
 *.py[cod]
 *$py.class
+.ruff_cache/
 
 # OS and Editor files
 .DS_Store

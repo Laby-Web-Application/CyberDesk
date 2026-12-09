@@ -70,16 +70,28 @@ EXPOSE 5000
 # Docker combines these into: `sh entrypoint.sh python -m gunicorn ...`
 # - ENTRYPOINT runs first: initializes/migrates the DB as the schema owner,
 #   drops the admin password, and switches to the restricted `cyberdesk_app` user.
-# - CMD is passed as "$@" to entrypoint.sh, which executes Gunicorn as PID 1:
-#     --bind 0.0.0.0:5000  : Listen on all container interfaces on port 5000.
-#     --workers 2          : Spawn 2 separate OS worker processes.
-#     --threads 4          : Run 4 threads per worker (up to 8 concurrent requests).
-#     --access-logfile -   : Stream HTTP access logs to stdout.
-#     app:app              : Load the `app` Flask instance from `app.py`.
+# - CMD is passed as "$@" to entrypoint.sh, which executes hardened Gunicorn as PID 1:
+#     --bind 0.0.0.0:5000                         : Listen on all container interfaces on port 5000.
+#     --workers 2 --threads 4                     : 2 worker processes x 4 threads (8 concurrent requests).
+#     --timeout 30 --graceful-timeout 30          : Prevent hung workers from exhausting capacity.
+#     --limit-request-line / -fields / -field_size: Cap HTTP header sizes against DoS.
+#     --access-logfile -                          : Stream HTTP access logs to stdout.
+#     app:app                                     : Load the `app` Flask instance from `app.py`.
 ENTRYPOINT ["sh", "entrypoint.sh"]
-
-# Hardened Gunicorn runtime:
-#   --limit-request-line / -fields / -field_size : Cap HTTP header sizes against DoS
-#   --timeout 30 --graceful-timeout 30           : Prevent hung workers from exhausting capacity
 CMD ["python", "-m", "gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--timeout", "30", "--graceful-timeout", "30", "--limit-request-line", "4094", "--limit-request-fields", "50", "--limit-request-field_size", "4096", "--access-logfile", "-", "app:app"]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 

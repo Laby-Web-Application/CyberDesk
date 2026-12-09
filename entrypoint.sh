@@ -68,14 +68,3 @@ unset ADMIN_DB_PASS APP_DB_PASS
 #   receives SIGTERM directly and finishes in-flight HTTP requests gracefully.
 exec "$@"
 
-
-
-
-
-
-
-
-
-
-
-

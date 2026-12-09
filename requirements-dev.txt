@@ -1,3 +1,4 @@
+# Local development and pytest test-suite dependencies (extends requirements.txt).
 -r requirements.txt
 pytest==8.3.5
 beautifulsoup4==4.13.4

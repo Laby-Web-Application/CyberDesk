@@ -1,3 +1,6 @@
+# Exclude local secrets, tests, docs, and CI/IaC files from the Docker build context
+# to keep the production image minimal and prevent accidental secret leakage.
+
 # Git and documentation
 .git/
 .gitignore
@@ -15,17 +18,10 @@ preview_server.py
 setup_local.py
 docker-compose.yml
 
-# Python artifacts
+# Python and linter artifacts
 __pycache__/
 *.py[cod]
-
-
-
-
-
-
-
-
+.ruff_cache/
 
 # CI/CD and infrastructure (not needed inside the app image)
 .github/
@@ -33,3 +29,4 @@ __pycache__/
 infra/
 cyberdesk-template.yaml
 ruff.toml
+

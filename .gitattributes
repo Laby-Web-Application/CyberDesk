@@ -1,1 +1,3 @@
+# Enforce Unix LF line endings across all OSes so shell scripts (entrypoint.sh,
+# infra/rollout.sh) never break with CRLF errors inside Linux containers/EC2.
 * text=auto eol=lf
