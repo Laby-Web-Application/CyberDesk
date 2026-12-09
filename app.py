@@ -3,13 +3,20 @@
 Used by: ALL environments (AWS Cloud via Gunicorn, Legacy Self-Hosted via Docker
 Compose, Local Dev via preview_server.py, and CI/CD via pytest).
 
-Architecture inside this file (Part 1):
+Architecture inside this file:
   1. Database Layer   : Thin wrapper (`Database`) + connection context manager (`database()`).
   2. Schema & Seeding : `init_db()` (reads init.sql) and `seed_demo()` (demo accounts/data).
   3. Security Helpers : CSRF tokens, RBAC decorators, IDOR protection (`visible_report`), audit log.
   4. App Factory      : `create_app()` configures Flask, AWS ProxyFix, global before/after
                         security hooks, Jinja2 template filters, and the `/health` check.
+  5. Report Listing   : Shared query/filter/pagination engine for `/`, `/my-reports`, `/admin`.
+  6. Authentication   : Register, rate-limited login, POST logout, active sessions & kill-switch.
+  7. Report CRUD      : Create, detail, edit (with re-moderation), approve, status, delete.
+  8. Comments         : Add and delete comments with ownership/admin checks.
+  9. Errors & CLI     : Custom Polish HTTP error pages and `flask` operational CLI commands.
+  10. WSGI Entrypoint : Top-level `app` object loaded by Gunicorn (`app:app`).
 """
+
 import functools
 import hashlib
 import hmac
@@ -60,14 +67,12 @@ class Database:
         # SQL Injection Defense: `sql` is always developer-authored; user input
         # is passed separately in `params` as bound parameters so the database
         # never interprets user text as executable SQL.
-        # Only developer-authored SQL; user values always remain bound parameters.
         if params:
             cur.execute(sql.replace('%s', '?') if self.local else sql, params)
         else:
             cur.execute(sql)
         return cur
-        
-
+    
     def one(self, sql, params=()):
         """Execute a query and return the first row as a Python dict (or None)."""
         row = self.execute(sql, params).fetchone()
@@ -343,14 +348,12 @@ def create_app(test_config=None):
             if not expected or not hmac.compare_digest(expected.encode(), token.encode()):
                 abort(400, description='Formularz wygasł lub brakuje tokenu CSRF. Odśwież stronę i spróbuj ponownie.')
 
-        # 2. Live Identity & Role Lookup: Never trust a `role` stored in a cookie.
-        # Fetch the user's current role from PostgreSQL on every request so
-        # revoking admin rights or deleting a user takes effect immediately.
-        # Server-side session check: both `user_id` and opaque `sid` must match
-        # an active (non-revoked) row in `user_sessions`. This guarantees that
-        # revoking a session takes effect immediately on the very next request,
-        # even if an attacker still holds a valid signed Flask cookie.
-        if session.get('user_id') and session.get('sid'):
+        # 2. Live Identity, Role & Server-Side Session Lookup:
+        #    Never trust a `role` stored in a cookie. Both `user_id` and opaque
+        #    `sid` must match an active (non-revoked) row in `user_sessions` joined
+        #    with `users`, so role changes, account deletions, or remote session
+        #    revocations take effect immediately on the very next request.
+        if session.get('user_id') and session.get('sid'): 
             ip = (request.remote_addr or 'unknown')[:64]
             ua = (request.headers.get('User-Agent', 'unknown'))[:255]
             with database() as db:
@@ -523,16 +526,19 @@ def create_app(test_config=None):
 
     @app.get('/')
     def index():
+        """Public dashboard of approved vulnerability reports."""
         return listing('all')
 
     @app.get('/my-reports')
     @login_required
     def my_reports():
+        """Authenticated user's own reports (including pending moderation)."""
         return listing('mine')
 
     @app.get('/admin')
     @admin_required
     def admin_panel():
+        """Admin moderation queue filtered by pending, approved, or all."""
         return listing('admin')
 
     @app.get('/admin/audit')
@@ -549,6 +555,7 @@ def create_app(test_config=None):
 
     @app.route('/register', methods=['GET', 'POST'])
     def register():
+        """Create a new standard (user) account with server-side validation."""
         if g.user:
             return redirect(url_for('index'))
         if request.method == 'POST':
@@ -587,6 +594,7 @@ def create_app(test_config=None):
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():
+        """Authenticate user with dual-bucket rate limiting and session registration."""
         if g.user:
             return redirect(url_for('index'))
         if request.method == 'POST':
@@ -640,10 +648,10 @@ def create_app(test_config=None):
                     flash('Błędny login lub hasło.', 'danger')
                     return render_template('auth.html', mode='login'), 401
 
-                # Successful login: clear the per-account+IP failure counter.
+                # Successful login: clear the per-account+IP failure counter and
+                # register a server-side session for monitoring and remote revocation.
                 db.execute('DELETE FROM login_attempts WHERE key=%s', (buckets[0][0],))
-                # After deleting login_attempts on successful login:
-                sid = secrets.token_urlsafe(32)
+                sid = secrets.token_urlsafe(32) 
                 ua = (request.headers.get('User-Agent', 'unknown'))[:255]
                 db.execute(
                     'INSERT INTO user_sessions (id, user_id, ip, user_agent) VALUES (%s,%s,%s,%s)',
@@ -729,6 +737,7 @@ def create_app(test_config=None):
     @app.route('/add_report', methods=['GET', 'POST'])
     @login_required
     def add_report():
+        """Submit a new vulnerability report (auto-approved only for admins)."""
         if request.method == 'POST':
             values, error = report_values()
             if error:
@@ -747,6 +756,7 @@ def create_app(test_config=None):
 
     @app.get('/reports/<int:report_id>')
     def report_detail(report_id):
+        """Display a single report and its comments (IDOR-protected)."""
         with database() as db:
             report = visible_report(db, report_id)
             comments = db.all('SELECT * FROM comments WHERE report_id=%s ORDER BY created_at,id', (report_id,))
@@ -756,6 +766,7 @@ def create_app(test_config=None):
     @app.route('/reports/<int:report_id>/edit', methods=['GET', 'POST'])
     @login_required
     def edit_report(report_id):
+        """Edit an existing report (non-admin edits reset moderation state)."""
         with database() as db:
             report = visible_report(db, report_id)
             # Ownership check: only admins or the original author may edit.
@@ -783,6 +794,7 @@ def create_app(test_config=None):
     @app.post('/approve/<int:report_id>')
     @admin_required
     def approve_report(report_id):
+        """Approve and publish a pending report (admin only)."""
         with database() as db:
             visible_report(db, report_id)
             db.execute('UPDATE reports SET approved=TRUE,updated_at=CURRENT_TIMESTAMP WHERE id=%s', (report_id,))
@@ -793,6 +805,7 @@ def create_app(test_config=None):
     @app.post('/reports/<int:report_id>/status')
     @admin_required
     def change_status(report_id):
+        """Update a report's workflow status and record the transition in audit logs."""
         status = request.form.get('status', '')
         if status not in STATUSES:
             abort(400, description='Nieprawidłowy status.')
@@ -822,6 +835,7 @@ def create_app(test_config=None):
     @app.post('/comment/<int:report_id>')
     @login_required
     def add_comment(report_id):
+        """Post a comment on an approved report."""
         content = request.form.get('content', '').strip()
         with database() as db:
             report = visible_report(db, report_id)
@@ -837,6 +851,7 @@ def create_app(test_config=None):
     @app.post('/comments/<int:comment_id>/delete')
     @login_required
     def delete_comment(comment_id):
+        """Delete a comment (allowed for admins or the comment's author)."""
         with database() as db:
             comment = db.one('SELECT * FROM comments WHERE id=%s', (comment_id,))
             if not comment:
@@ -872,11 +887,13 @@ def create_app(test_config=None):
     # Manual operational CLI commands (e.g. `flask create-admin jan` when DEMO_MODE=0).
     @app.cli.command('init-db')
     def init_command():
+        """CLI: initialize or migrate the database schema."""
         init_db()
         click.echo('Schemat bazy i migracja gotowe.')
 
     @app.cli.command('seed-demo')
     def seed_command():
+        """CLI: populate demo accounts and sample reports."""
         seed_demo()
         click.echo('Dodano dane demonstracyjne. Dane logowania opisano w README.')
 
@@ -884,6 +901,7 @@ def create_app(test_config=None):
     @click.argument('username')
     @click.password_option(confirmation_prompt=True)
     def admin_command(username, password):
+        """CLI: create an administrator account when DEMO_MODE=0."""
         username = username.strip().lower()
         if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username) or not 10 <= len(password) <= 128:
             raise click.ClickException('Nieprawidłowy login lub długość hasła (10–128 znaków).')
