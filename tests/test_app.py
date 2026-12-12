@@ -268,7 +268,7 @@ def test_admin_approval_status_edit_and_audit(app, client):
     with app.app_context(), database() as db:
         report = db.one('SELECT * FROM reports WHERE id=4')
     assert report['approved'] and report['status'] == 'Naprawione'
-    assert 'Zmieniono status' in client.get('/admin/audit').text
+    assert 'Status changed' in client.get('/admin/audit').text
 
 
 # ==============================================================================
@@ -332,8 +332,8 @@ def test_filters_and_pagination(app, client):
                 "INSERT INTO reports (author,title,description,severity,approved) VALUES ('admin',%s,'Opis testowy','Niska',TRUE)",
                 (f'Pagination {n}',),
             )
-    assert 'strona 1 z 2' in client.get('/').text
-    assert 'strona 2 z 2' in client.get('/?page=2').text
+    assert 'page 1 of 2' in client.get('/').text
+    assert 'page 2 of 2' in client.get('/?page=2').text
     assert client.get('/?page=abc').status_code == 200
 
 
@@ -396,4 +396,46 @@ def test_session_monitoring_revocation_and_anomaly(app, client):
     # 4. The revoked cookie is immediately rejected (redirected to `/login`)
     #    and the anomaly event is visible in the admin audit log.
     assert client.get('/my-reports').status_code == 302
-    assert 'Zmiana IP/UA w sesji' in admin_client.get('/admin/audit').text
+    assert 'Session IP/UA changed' in admin_client.get('/admin/audit').text
+
+
+def test_default_english_and_polish_language_toggle(client):
+    """App defaults to English, toggles to Polish via POST /language, and persists across login/logout."""
+    home_en = client.get('/')
+    assert home_en.status_code == 200
+    assert '<html lang="en">' in home_en.text
+    assert 'Report Center' in home_en.text
+    assert 'Critical' in home_en.text
+
+    # Switch to Polish and verify redirect back to the requested relative path + hardened cookie flags.
+    res_pl = post(client, '/language', {'lang': 'pl', 'next': '/?severity=Krytyczna'})
+    assert res_pl.status_code == 302
+    assert res_pl.headers['Location'].endswith('/?severity=Krytyczna')
+    cookie = res_pl.headers.get('Set-Cookie', '')
+    assert 'cyberdesk_lang=pl' in cookie and 'HttpOnly' in cookie and 'SameSite=Lax' in cookie
+
+    home_pl = client.get('/')
+    assert '<html lang="pl">' in home_pl.text
+    assert 'Centrum zgłoszeń' in home_pl.text
+    assert 'Krytyczna' in home_pl.text
+
+    # Language preference survives login() and logout() even though both call session.clear().
+    assert login(client).status_code == 302
+    assert '<html lang="pl">' in client.get('/my-reports').text
+    assert post(client, '/logout').status_code == 302
+    assert '<html lang="pl">' in client.get('/').text
+
+    # Switch back to English.
+    res_en = post(client, '/language', {'lang': 'en', 'next': '/'})
+    assert res_en.status_code == 302
+    assert '<html lang="en">' in client.get('/').text
+
+
+def test_language_toggle_security_csrf_validation_and_open_redirect(client):
+    """POST /language enforces CSRF, rejects invalid language codes, and blocks open redirects."""
+    assert client.post('/language', data={'lang': 'pl'}).status_code == 400
+    assert post(client, '/language', {'lang': 'de'}).status_code == 400
+    for evil_next in ('https://evil.example', '//evil.example/phish', '/\\evil.example'):
+        res = post(client, '/language', {'lang': 'pl', 'next': evil_next})
+        assert res.status_code == 302
+        assert res.headers['Location'] == '/'
