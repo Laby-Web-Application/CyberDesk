@@ -59,6 +59,10 @@ ROOT = Path(__file__).resolve().parent
 SEVERITIES = ('Niska', 'Średnia', 'Wysoka', 'Krytyczna')
 STATUSES = ('Nowe', 'W trakcie analizy', 'Naprawione')
 
+# Unrecoverable random password hash assigned to non-loginable demo author accounts.
+# Computed once per process from 384 bits of entropy so no password can authenticate.
+DEMO_LOCKED_HASH = generate_password_hash(secrets.token_urlsafe(48))
+
 
 # ==============================================================================
 # 1. DATABASE ABSTRACTION LAYER
@@ -179,26 +183,198 @@ def init_db():
 
 
 def seed_demo():
-    """Populate demo accounts (`admin`, `user`) and 4 sample reports if the DB is empty.
+    """Populate demo accounts (`admin`, `user`, plus non-loginable author accounts)
+    and 20 real-world 2025–2026 CVE sample reports if the DB is empty.
 
     Only runs when `DEMO_MODE=1`. Safe to call repeatedly (`ON CONFLICT DO NOTHING`
     and early return if reports already exist).
     """
     with database() as db:
+        # Interactive demo accounts shown on /login when DEMO_MODE=1.
         for name, password, role in [('admin', 'CyberDeskAdmin!2026', 'admin'), ('user', 'CyberDeskUser!2026', 'user')]:
             db.execute('INSERT INTO users (username,password,role) VALUES (%s,%s,%s) ON CONFLICT (username) DO NOTHING', (name, generate_password_hash(password), role))
+
+        # Additional researcher accounts used solely as report authors (cannot be logged into).
+        for author in ('elena.kovacs', 'marcus.chen', 'priya.nair', 'tomasz.nowak', 'sofia.mendez'):
+            db.execute("INSERT INTO users (username,password,role) VALUES (%s,%s,'user') ON CONFLICT (username) DO NOTHING", (author, DEMO_LOCKED_HASH))
+
         if db.one('SELECT COUNT(*) AS n FROM reports')['n']:
             return
+
         examples = [
-            ('admin', 'Nieprawidłowa kontrola dostępu do faktur', 'Zmiana identyfikatora faktury w adresie pozwala odczytać dokument innego użytkownika.\n\nKroki odtworzenia:\n1. Zaloguj się na konto testowe.\n2. Otwórz własną fakturę.\n3. Zmień identyfikator na dokument drugiego konta testowego.\n\nOczekiwane zachowanie: odpowiedź 403 lub 404. Test wykonano w środowisku laboratoryjnym.', 'Krytyczna', 'W trakcie analizy', True),
-            ('user', 'Brak ograniczenia prób logowania w panelu testowym', 'Panel testowanej aplikacji pozwala wielokrotnie wysyłać błędne hasło bez czasowej blokady. Należy wprowadzić limit prób i rejestrowanie nieudanych logowań.', 'Wysoka', 'Nowe', True),
-            ('admin', 'Brak nagłówka X-Content-Type-Options', 'Odpowiedzi serwera nie zawierały nagłówka nosniff. Dodano go w konfiguracji serwera i potwierdzono jego obecność w odpowiedziach.', 'Niska', 'Naprawione', True),
-            ('user', 'Zbyt szczegółowy komunikat błędu API', 'Niepoprawny parametr powoduje wyświetlenie wewnętrznej ścieżki pliku. Zamiast szczegółów implementacji użytkownik powinien otrzymywać ogólny komunikat błędu.', 'Średnia', 'Nowe', False),
+            (
+                'admin',
+                'CVE-2026-142748: Microsoft IIS / ASP.NET Pre-Auth RCE (NemesIIS)',
+                'Pre-authentication remote code execution (CVSS 9.8) in the ASP.NET runtime compilation pipeline hosted on Microsoft IIS.\n\n'
+                'Impact: An unauthenticated remote attacker can send crafted HTTP requests to achieve arbitrary code execution without user interaction. Actively exploited in the wild and added to the CISA KEV catalog.\n\n'
+                'Remediation: Apply the Microsoft .NET Framework security updates from December 2026 and reboot affected IIS servers.',
+                'Krytyczna', 'W trakcie analizy', True,
+            ),
+            (
+                'user',
+                'CVE-2026-105519: Microsoft IIS ASP.NET Forms Authentication Bypass',
+                'Improper path equivalence resolution (CVSS 8.1) in Microsoft IIS affecting web applications protected by ASP.NET Forms authentication.\n\n'
+                'Impact: Remote unauthenticated attackers can bypass configuration-based URL authorization rules to reach restricted endpoints. Added to the CISA KEV catalog.\n\n'
+                'Remediation: Install Microsoft out-of-band IIS security updates and audit access logs for anomalous path traversal patterns.',
+                'Wysoka', 'Nowe', True,
+            ),
+            (
+                'admin',
+                'CVE-2026-42772: OpenSSL QUIC Fragment Reassembly CPU DoS',
+                'Algorithmic complexity issue in OpenSSL QUIC stream fragment reassembly where out-of-order frames trigger O(n^2) processing.\n\n'
+                'Impact: A peer sending specially ordered QUIC stream fragments can cause connection-scoped CPU exhaustion and degraded service responsiveness.\n\n'
+                'Remediation: Upgrade OpenSSL to the patched 3.x release containing linear-time fragment handling.',
+                'Niska', 'Naprawione', True,
+            ),
+            (
+                'user',
+                'CVE-2026-35189: OpenSSL X.509 CRL Distribution Point Memory Exhaustion',
+                'Excessive heap allocation in OpenSSL when caching X.509 certificate extensions containing a large number of nameRelativeToCRLIssuer CRL distribution points.\n\n'
+                'Impact: Parsing a crafted peer certificate can cause disproportionate heap growth and memory exhaustion (Denial of Service).\n\n'
+                'Remediation: Update OpenSSL to a fixed release that caps CRL distribution point expansion during extension caching.',
+                'Średnia', 'Nowe', False,
+            ),
+            (
+                'elena.kovacs',
+                'CVE-2026-97229: GitLab CI/CD Regex Engine Unauthenticated RCE',
+                'Integer overflow leading to server-side remote code execution (CVSS 10.0) in the CI/CD regular expression compilation engine of GitLab CE and EE.\n\n'
+                'Impact: Crafted regular expressions in CI/CD configurations allow unauthenticated remote code execution on GitLab instances. Listed in CISA KEV due to active exploitation.\n\n'
+                'Remediation: Upgrade immediately to GitLab 19.4.2, 19.3.5, 19.2.8, or later security releases.',
+                'Krytyczna', 'W trakcie analizy', True,
+            ),
+            (
+                'marcus.chen',
+                'CVE-2026-141110: Citrix NetScaler ADC & Gateway Authentication Bypass',
+                'Critical unauthenticated authentication bypass (CVSS 9.4) affecting Citrix NetScaler ADC, NetScaler Gateway, and Console deployments.\n\n'
+                'Impact: Remote attackers can bypass authentication controls on internet-facing gateway appliances, enabling unauthorized session access and follow-on compromise.\n\n'
+                'Remediation: Apply Citrix emergency NetScaler patches immediately and inspect appliances for indicators of compromise.',
+                'Krytyczna', 'Nowe', True,
+            ),
+            (
+                'priya.nair',
+                'CVE-2026-76471: Cisco NX-OS NX-API Heap Buffer Overflow RCE',
+                'Heap-based buffer overflow (CVSS 9.8) in the NX-API management interface of Cisco NX-OS Software.\n\n'
+                'Impact: An unauthenticated remote attacker sending crafted HTTP/HTTPS requests to NX-API can overwrite heap memory and execute arbitrary code with elevated privileges.\n\n'
+                'Remediation: Upgrade Cisco NX-OS to a fixed release and restrict NX-API exposure to isolated management VLANs.',
+                'Krytyczna', 'Naprawione', True,
+            ),
+            (
+                'tomasz.nowak',
+                'CVE-2026-96889: Next.js Image Optimization Remote Code Execution',
+                'Critical memory corruption vulnerability in the upstream native image processing library (sharp) invoked by Next.js Image Optimization on glibc-based Linux hosts.\n\n'
+                'Impact: Remote unauthenticated attackers can supply a crafted image payload to trigger arbitrary code execution inside the Next.js server process.\n\n'
+                'Remediation: Upgrade Next.js and sharp to patched releases and enforce strict remotePatterns allowlists.',
+                'Krytyczna', 'W trakcie analizy', True,
+            ),
+            (
+                'sofia.mendez',
+                'CVE-2026-124275: Kubernetes kube-apiserver CRD JSONPath Data Race RCE',
+                'Data race (CVSS 8.0) in Kubernetes kube-apiserver triggered via the JSONPath range keyword inside CustomResourceDefinition additionalPrinterColumns.jsonPath.\n\n'
+                'Impact: An authenticated user authorized to create or update CRDs can trigger memory corruption and potentially execute arbitrary code as kube-apiserver.\n\n'
+                'Remediation: Upgrade kube-apiserver and client-go to patched Kubernetes releases and restrict CRD write permissions via RBAC.',
+                'Wysoka', 'W trakcie analizy', True,
+            ),
+            (
+                'elena.kovacs',
+                'CVE-2026-137827: Apache HTTP Server mod_ssl HTTP/2 Use-After-Free',
+                'Use-after-free and heap memory corruption in Apache HTTP Server mod_ssl (versions 2.4.17 through 2.4.71) when handling HTTP/2 connections.\n\n'
+                'Impact: An unauthenticated client triggering a TLS protocol error mid-request can crash worker processes or potentially achieve remote code execution.\n\n'
+                'Remediation: Upgrade Apache HTTP Server to a patched 2.4.x release.',
+                'Wysoka', 'Naprawione', True,
+            ),
+            (
+                'marcus.chen',
+                'CVE-2026-131530: Cisco Secure Email Gateway Code Injection',
+                'Improper neutralization of dynamically evaluated directives in Cisco Secure Email Gateway.\n\n'
+                'Impact: Remote attackers can inject and execute unauthorized commands on exposed email gateway appliances. Added to the CISA KEV catalog following observed exploitation.\n\n'
+                'Remediation: Apply the vendor security patch and verify appliance configuration integrity.',
+                'Wysoka', 'Nowe', True,
+            ),
+            (
+                'priya.nair',
+                'CVE-2026-126533: Kubernetes Controller Manager Service Account Token Leak',
+                'Improper access control in Kubernetes allowing an authenticated user with control over Services, Pods, or Nodes to expose the garbage collector service account token.\n\n'
+                'Impact: Successful exploitation enables lateral privilege escalation within the cluster using kube-controller-manager credentials.\n\n'
+                'Remediation: Upgrade Kubernetes control plane components and enforce least-privilege RBAC for workload controllers.',
+                'Wysoka', 'W trakcie analizy', True,
+            ),
+            (
+                'tomasz.nowak',
+                'CVE-2025-25249: Fortinet FortiOS Heap-Based Buffer Overflow',
+                'Heap-based buffer overflow affecting Fortinet FortiOS and FortiProxy network security appliances.\n\n'
+                'Impact: Remote attackers can send crafted protocol payloads to corrupt heap memory, leading to unauthorized code execution or persistent perimeter compromise.\n\n'
+                'Remediation: Upgrade FortiOS/FortiProxy firmware to the patched branch and disable unnecessary external management interfaces.',
+                'Wysoka', 'Naprawione', True,
+            ),
+            (
+                'sofia.mendez',
+                'CVE-2026-6478: PostgreSQL Legacy MD5 Password Timing Side-Channel',
+                'Covert timing channel during legacy MD5-hashed password verification in PostgreSQL authentication.\n\n'
+                'Impact: Attackers capable of measuring authentication latency on servers still using legacy MD5 hashes can iteratively recover credential material.\n\n'
+                'Remediation: Migrate all PostgreSQL roles from md5 to scram-sha-256 and apply the PostgreSQL security update.',
+                'Średnia', 'Naprawione', True,
+            ),
+            (
+                'elena.kovacs',
+                'CVE-2026-120967: NGINX Stream TLS Client Certificate Verification Bypass',
+                'Incorrect TLS verification context reuse in NGINX stream module under non-default shared-socket configurations.\n\n'
+                'Impact: Under specific shared listener setups, client certificate verification can be bypassed, allowing unauthorized TLS peers to connect.\n\n'
+                'Remediation: Update NGINX to the patched release and avoid sharing stream TLS sockets across distinct verification policies.',
+                'Średnia', 'W trakcie analizy', True,
+            ),
+            (
+                'marcus.chen',
+                'CVE-2026-19931: libcurl Negotiate Auth Ambient Connection Reuse',
+                'Connection reuse flaw in libcurl when Negotiate authentication relies on ambient user credentials.\n\n'
+                'Impact: Authenticated connection state may bleed across requests that should remain isolated, exposing unintended user identity to downstream endpoints.\n\n'
+                'Remediation: Upgrade curl/libcurl to the patched release that isolates Negotiate-authenticated connections.',
+                'Średnia', 'Nowe', True,
+            ),
+            (
+                'priya.nair',
+                'CVE-2026-16237: PostgreSQL INSERT ON CONFLICT Auto-Updatable View Bypass',
+                'Access control logic flaw where INSERT ... ON CONFLICT statements on auto-updatable views can read or modify rows violating the view WHERE condition.\n\n'
+                'Impact: Database users restricted to a subset of rows via an auto-updatable view may interact with out-of-scope records.\n\n'
+                'Remediation: Apply the PostgreSQL minor release patch and review security_barrier settings on sensitive views.',
+                'Średnia', 'Nowe', False,
+            ),
+            (
+                'tomasz.nowak',
+                'CVE-2026-111951: curl -OJ Filename Truncation Edge Case',
+                'Edge-case filename parsing defect in the curl -OJ command-line option when servers omit explicit Content-Disposition filename headers.\n\n'
+                'Impact: Downloaded output filenames may be unexpectedly truncated, causing automation scripts to overwrite or misplace files.\n\n'
+                'Remediation: Upgrade curl CLI to the fixed release and validate output paths explicitly in automated scripts.',
+                'Niska', 'Naprawione', True,
+            ),
+            (
+                'sofia.mendez',
+                'CVE-2026-124334: libcurl Mishandled SCP Upload Failure Status',
+                'Error-handling defect in libcurl where certain SCP upload failures are prematurely ignored in the transfer status flow.\n\n'
+                'Impact: Calling applications may assume an SCP upload succeeded despite a partial or failed transfer, leading to silent integrity gaps.\n\n'
+                'Remediation: Update libcurl to the patched release and verify remote file checksums after automated uploads.',
+                'Niska', 'Nowe', True,
+            ),
+            (
+                'elena.kovacs',
+                'CVE-2026-116321: PostgreSQL dict_int Zero-Length Token Memory Disclosure',
+                'Minor out-of-bounds memory read in the PostgreSQL dict_int full-text search module when processing zero-length or unterminated token values.\n\n'
+                'Impact: An authenticated database user invoking crafted text-search queries could observe small fragments of adjacent server process memory.\n\n'
+                'Remediation: Upgrade PostgreSQL to the patched minor version containing bounds checks in dict_int.',
+                'Niska', 'Nowe', False,
+            ),
         ]
         for author, title, description, severity, status, approved in examples:
             db.execute('INSERT INTO reports (author,title,description,severity,status,approved) VALUES (%s,%s,%s,%s,%s,%s)', (author, title, description, severity, status, approved))
+
         rid = db.one('SELECT id FROM reports ORDER BY id LIMIT 1')['id']
-        db.execute('INSERT INTO comments (report_id,author,content) VALUES (%s,%s,%s)', (rid, 'user', 'Potwierdzam w środowisku testowym. Problem dotyczy również eksportu dokumentu do PDF.'))
+        db.execute(
+            'INSERT INTO comments (report_id,author,content) VALUES (%s,%s,%s)',
+            (rid, 'user', 'Confirmed on staging IIS 10 node. Out-of-band .NET Framework patch scheduled for tonight after snapshot verification.'),
+        )
+        db.execute(
+            'INSERT INTO comments (report_id,author,content) VALUES (%s,%s,%s)',
+            (rid, 'elena.kovacs', 'WAF virtual patching rule enabled in blocking mode while servers are being cycled and rebooted.'),
+        )
 
 
 # ==============================================================================
