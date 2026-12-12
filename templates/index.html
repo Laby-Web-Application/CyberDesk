@@ -14,8 +14,8 @@
 {% extends 'base.html' %}
 
 {# Dynamic <title> and topbar breadcrumb based on which route rendered this view. #}
-{% block title %}{{ 'Moderacja' if scope=='admin' else 'Moje zgłoszenia' if scope=='mine' else 'Centrum zgłoszeń' }}{% endblock %}
-{% block breadcrumb %}{{ 'Moderacja' if scope=='admin' else 'Moje zgłoszenia' if scope=='mine' else 'Centrum zgłoszeń' }}{% endblock %}
+{% block title %}{{ t('index.title_admin') if scope=='admin' else t('index.title_mine') if scope=='mine' else t('index.title_all') }}{% endblock %}
+{% block breadcrumb %}{{ t('index.title_admin') if scope=='admin' else t('index.title_mine') if scope=='mine' else t('index.title_all') }}{% endblock %}
 
 {% block content %}
   {# ---------------------------------------------------------------------------
@@ -23,15 +23,15 @@
      --------------------------------------------------------------------------- #}
   <div class="page-heading">
     <div>
-      <div class="eyebrow">BEZPIECZEŃSTWO POD KONTROLĄ</div>
-      <h1>{{ 'Panel moderacji' if scope=='admin' else 'Moje zgłoszenia' if scope=='mine' else 'Centrum zgłoszeń' }}</h1>
+      <div class="eyebrow">{{ t('index.eyebrow') }}</div>
+      <h1>{{ t('index.heading_admin') if scope=='admin' else t('index.heading_mine') if scope=='mine' else t('index.heading_all') }}</h1>
       <p>
-        {{ 'Weryfikuj zgłoszenia i zarządzaj ich publikacją.' if scope=='admin'
-           else 'Śledź swoje zgłoszenia — od pierwszego opisu do rozwiązania.' if scope=='mine'
-           else 'Jedno miejsce na zgłoszenia, analizę i skuteczne rozwiązania.' }}
+        {{ t('index.sub_admin') if scope=='admin'
+           else t('index.sub_mine') if scope=='mine'
+           else t('index.sub_all') }}
       </p>
     </div>
-    <a class="button button-primary" href="{{ url_for('add_report') }}">{{ icon('plus') }} Zgłoś podatność</a>
+    <a class="button button-primary" href="{{ url_for('add_report') }}">{{ icon('plus') }} {{ t('index.cta_report') }}</a>
   </div>
 
   {# ---------------------------------------------------------------------------
@@ -39,12 +39,12 @@
      Displays aggregate counts (`stats`) computed over publicly approved reports.
      Looping over a tuple list keeps the 4 cards DRY (Don't Repeat Yourself).
      --------------------------------------------------------------------------- #}
-  <section class="stats-grid" aria-label="Statystyki opublikowanych zgłoszeń">
+  <section class="stats-grid" aria-label="{{ t('index.stats_aria') }}">
     {% for label, value, type, desc, ico in [
-      ('Wszystkie zgłoszenia', stats.total,    'blue',  'Opublikowane w projekcie',     'folder'),
-      ('Otwarte zgłoszenia',   stats.active,   'amber', 'Nowe i w trakcie analizy',     'activity'),
-      ('Krytyczne podatności', stats.critical, 'red',   'Otwarte, najwyższy priorytet', 'alert'),
-      ('Naprawione',           stats.fixed,    'green', 'Zamknięte zgłoszenia',         'check-circle')
+      (t('index.stat_total'),    stats.total,    'blue',  t('index.stat_total_desc'),    'folder'),
+      (t('index.stat_open'),     stats.active,   'amber', t('index.stat_open_desc'),     'activity'),
+      (t('index.stat_critical'), stats.critical, 'red',   t('index.stat_critical_desc'), 'alert'),
+      (t('index.stat_fixed'),    stats.fixed,    'green', t('index.stat_fixed_desc'),    'check-circle')
     ] %}
       <div class="stat-card">
         <div class="stat-top">
@@ -64,8 +64,8 @@
      Switches the `?moderation=` query parameter between pending, approved, and all.
      --------------------------------------------------------------------------- #}
   {% if scope=='admin' %}
-    <div class="tabs" aria-label="Stan publikacji">
-      {% for value, label in [('pending', 'Do akceptacji'), ('approved', 'Opublikowane'), ('all', 'Wszystkie')] %}
+    <div class="tabs" aria-label="{{ t('index.tabs_aria') }}">
+      {% for value, label in [('pending', t('index.tab_pending')), ('approved', t('index.tab_approved')), ('all', t('index.tab_all'))] %}
         <a class="{{ 'selected' if request.args.get('moderation', 'pending')==value }}"
            href="{{ url_for('admin_panel', moderation=value) }}">
           {{ label }}{% if value=='pending' %}<span>{{ pending }}</span>{% endif %}
@@ -81,23 +81,23 @@
     <div class="panel-heading">
       <div>
         <h2>
-          {{ 'Zgłoszenia do weryfikacji' if scope=='admin' and request.args.get('moderation', 'pending')=='pending'
-             else 'Twoje zgłoszenia' if scope=='mine'
-             else 'Lista zgłoszeń' }}
+          {{ t('index.list_pending') if scope=='admin' and request.args.get('moderation', 'pending')=='pending'
+             else t('index.list_mine') if scope=='mine'
+             else t('index.list_all') }}
           <span class="count">{{ total }}</span>
         </h2>
         <p>
-          {{ 'Autorzy widzą własne wpisy przed akceptacją. Publikacja jest decyzją administratora.' if scope=='admin'
-             else 'Bądź na bieżąco z bezpieczeństwem projektu.' }}
+          {{ t('index.list_sub_admin') if scope=='admin'
+             else t('index.list_sub_all') }}
         </p>
       </div>
-      <span class="muted small">Najnowsze jako pierwsze</span>
+      <span class="muted small">{{ t('index.newest_first') }}</span>
     </div>
 
     {# GET Filter Form:
        Uses `method="get"` (no CSRF token needed for read-only searches) so filtered
        views are bookmarkable and shareable via URL query parameters. #}
-    <form method="get" class="filters" aria-label="Filtry zgłoszeń">
+    <form method="get" class="filters" aria-label="{{ t('index.filters_aria') }}">
       {# Keep the active admin tab selected when submitting a search/filter. #}
       {% if scope=='admin' %}
         <input type="hidden" name="moderation" value="{{ request.args.get('moderation', 'pending') }}">
@@ -105,35 +105,35 @@
 
       <div class="search-field">
         {{ icon('search') }}
-        <label class="visually-hidden" for="q">Szukaj zgłoszeń</label>
+        <label class="visually-hidden" for="q">{{ t('index.search_label') }}</label>
         <input id="q" type="search" name="q" value="{{ request.args.get('q', '') }}"
-               placeholder="Szukaj po tytule lub opisie…" maxlength="150">
+               placeholder="{{ t('index.search_placeholder') }}" maxlength="150">
       </div>
 
-      <label class="visually-hidden" for="severity">Poziom zagrożenia</label>
+      <label class="visually-hidden" for="severity">{{ t('index.severity_label') }}</label>
       <select name="severity" id="severity">
-        <option value="">Każdy poziom</option>
+        <option value="">{{ t('index.severity_any') }}</option>
         {% for s in severities %}
-          <option {{ 'selected' if request.args.get('severity')==s }}>{{ s }}</option>
+          <option value="{{ s }}" {{ 'selected' if request.args.get('severity')==s }}>{{ s|severity_label }}</option>
         {% endfor %}
       </select>
 
-      <label class="visually-hidden" for="status">Status</label>
+      <label class="visually-hidden" for="status">{{ t('index.status_label') }}</label>
       <select name="status" id="status">
-        <option value="">Każdy status</option>
+        <option value="">{{ t('index.status_any') }}</option>
         {% for s in statuses %}
-          <option {{ 'selected' if request.args.get('status')==s }}>{{ s }}</option>
+          <option value="{{ s }}" {{ 'selected' if request.args.get('status')==s }}>{{ s|status_label }}</option>
         {% endfor %}
       </select>
 
-      <button class="button button-light">{{ icon('filter') }} Filtruj</button>
+      <button class="button button-light">{{ icon('filter') }} {{ t('index.filter_btn') }}</button>
 
-      {# Show a "Wyczyść" reset link only when at least one filter is active.
+      {# Show a reset link only when at least one filter is active.
          In admin view, preserve the current `moderation` tab instead of resetting to pending. #}
       {% if request.args.get('q') or request.args.get('severity') or request.args.get('status') %}
         <a class="clear-filter"
            href="{{ url_for(request.endpoint, moderation=request.args.get('moderation', 'pending')) if scope=='admin' else url_for(request.endpoint) }}">
-          Wyczyść
+          {{ t('index.clear_filter') }}
         </a>
       {% endif %}
     </form>
@@ -143,12 +143,12 @@
       <table class="reports-table">
         <thead>
           <tr>
-            <th>Zgłoszenie</th>
-            <th>Poziom zagrożenia</th>
-            <th>Status</th>
-            <th>Autor</th>
-            <th>Dodano</th>
-            <th><span class="visually-hidden">Otwórz</span></th>
+            <th>{{ t('index.col_report') }}</th>
+            <th>{{ t('index.col_severity') }}</th>
+            <th>{{ t('index.col_status') }}</th>
+            <th>{{ t('index.col_author') }}</th>
+            <th>{{ t('index.col_created') }}</th>
+            <th><span class="visually-hidden">{{ t('index.col_open') }}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -161,11 +161,9 @@
                   <strong>{{ report.title }}</strong>
                 </a>
                 <div class="row-sub">
-                  {# Full Polish pluralization rules:
-                     1 -> komentarz | 2-4, 22-24, ... (excluding 12-14) -> komentarze | rest -> komentarzy #}
-                  {{ icon('message') }} {{ report.comment_count }} komentarz{{ '' if report.comment_count==1 else 'e' if report.comment_count % 10 in [2,3,4] and report.comment_count % 100 not in [12,13,14] else 'y' }}
+                  {{ icon('message') }} {{ comment_count_label(report.comment_count) }}
                   {% if not report.approved %}
-                    <span class="pending-label">Oczekuje na akceptację</span>
+                    <span class="pending-label">{{ t('index.pending_label') }}</span>
                   {% endif %}
                 </div>
               </td>
@@ -181,7 +179,7 @@
               <td class="date-cell">{{ report.created_at|shortdate }}</td>
               <td>
                 <a class="row-arrow" href="{{ url_for('report_detail', report_id=report.id) }}"
-                   aria-label="Otwórz zgłoszenie CD-{{ report.id }}">{{ icon('arrow-right') }}</a>
+                   aria-label="{{ t('index.open_report_aria', id=report.id) }}">{{ icon('arrow-right') }}</a>
               </td>
             </tr>
           {% else %}
@@ -190,10 +188,10 @@
               <td colspan="6">
                 <div class="empty-state">
                   {{ icon('folder') }}
-                  <h3>Brak zgłoszeń</h3>
-                  <p>{{ 'Zmień filtry lub dodaj pierwsze zgłoszenie.' if scope!='admin' else 'Nie ma zgłoszeń spełniających te kryteria.' }}</p>
+                  <h3>{{ t('index.empty_title') }}</h3>
+                  <p>{{ t('index.empty_desc_user') if scope!='admin' else t('index.empty_desc_admin') }}</p>
                   {% if scope!='admin' %}
-                    <a href="{{ url_for('add_report') }}" class="button button-primary">{{ icon('plus') }} Dodaj zgłoszenie</a>
+                    <a href="{{ url_for('add_report') }}" class="button button-primary">{{ icon('plus') }} {{ t('index.empty_cta') }}</a>
                   {% endif %}
                 </div>
               </td>
@@ -205,13 +203,13 @@
 
     {# Pagination footer: `page_url(n)` in app.py preserves active search/filter params. #}
     <div class="table-footer">
-      <span>Liczba zgłoszeń: {{ total }} · strona {{ page }} z {{ pages }}</span>
+      <span>{{ t('index.pagination_summary', total=total, page=page, pages=pages) }}</span>
       <div class="pagination-controls">
         {% if page > 1 %}
-          <a class="button button-light button-small" href="{{ page_url(page - 1) }}">Poprzednia</a>
+          <a class="button button-light button-small" href="{{ page_url(page - 1) }}">{{ t('index.prev_page') }}</a>
         {% endif %}
         {% if page < pages %}
-          <a class="button button-light button-small" href="{{ page_url(page + 1) }}">Następna {{ icon('arrow-right') }}</a>
+          <a class="button button-light button-small" href="{{ page_url(page + 1) }}">{{ t('index.next_page') }} {{ icon('arrow-right') }}</a>
         {% endif %}
       </div>
     </div>
@@ -219,6 +217,6 @@
 
   <div class="bottom-note">
     {{ icon('info') }}
-    <p><strong>Dobre zgłoszenie przyspiesza naprawę.</strong> Dodaj dokładny opis, kroki odtworzenia i właściwy poziom zagrożenia.</p>
+    <p><strong>{{ t('index.bottom_note_strong') }}</strong> {{ t('index.bottom_note_text') }}</p>
   </div>
 {% endblock %}

@@ -61,7 +61,9 @@ document.querySelectorAll('.password-toggle').forEach(button => {
     if (!field) return; // Null-safety guard if data-target ID is missing/mismatched
     const show = field.type === 'password';
     field.type = show ? 'text' : 'password';
-    button.setAttribute('aria-label', show ? 'Ukryj hasło' : 'Pokaż hasło');
+    const showLabel = button.dataset.showLabel || 'Show password';
+    const hideLabel = button.dataset.hideLabel || 'Hide password';
+    button.setAttribute('aria-label', show ? hideLabel : showLabel);
     button.setAttribute('aria-pressed', String(show));
   });
 });

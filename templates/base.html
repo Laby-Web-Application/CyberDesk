@@ -31,27 +31,27 @@
 {%- endmacro %}
 
 {# Renders a color-coded severity pill (e.g., 'Krytyczna' -> class `severity-critical`).
-   Uses the `severity_class` custom Jinja2 filter registered in app.py. #}
+   Uses the `severity_class` and `severity_label` Jinja2 filters registered in app.py. #}
 {% macro badge(report) -%}
   <span class="tag severity-{{ report.severity|severity_class }}">
-    <span class="dot"></span>{{ report.severity }}
+    <span class="dot"></span>{{ report.severity|severity_label }}
   </span>
 {%- endmacro %}
 
 {# Renders a color-coded workflow status pill (e.g., 'Naprawione' -> `status-fixed`). #}
 {% macro status_badge(report) -%}
   <span class="status status-{{ report.status|status_class }}">
-    <span class="dot"></span>{{ report.status }}
+    <span class="dot"></span>{{ report.status|status_label }}
   </span>
 {%- endmacro %}
 
 <!doctype html>
-<html lang="pl">
+<html lang="{{ lang }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="CyberDesk — platforma zgłaszania i śledzenia podatności bezpieczeństwa.">
-  <title>{% block title %}Centrum zgłoszeń{% endblock %} · CyberDesk</title>
+  <meta name="description" content="{{ t('meta.description') }}">
+  <title>{% block title %}{{ t('base.default_title') }}{% endblock %} · CyberDesk</title>
 
   {# All assets are served locally from /static/ (no external CDNs) so the strict
      Content-Security-Policy (`default-src 'self'`) in app.py never blocks them. #}
@@ -62,12 +62,12 @@
 </head>
 <body>
   {# Accessibility: keyboard users can Tab once to jump straight past the sidebar. #}
-  <a class="skip-link" href="#main">Przejdź do treści</a>
+  <a class="skip-link" href="#main">{{ t('base.skip_to_content') }}</a>
 
   {# ---------------------------------------------------------------------------
      LEFT NAVIGATION SIDEBAR
      --------------------------------------------------------------------------- #}
-  <aside class="sidebar" aria-label="Nawigacja główna">
+  <aside class="sidebar" aria-label="{{ t('nav.aria_label') }}">
     <a class="brand" href="{{ url_for('index') }}">
       <span class="brand-mark">{{ icon('shield') }}</span>
       <span>CyberDesk<span class="brand-sub">VULNERABILITY TRACKER</span></span>
@@ -75,46 +75,46 @@
 
     <div class="workspace">
       <span class="workspace-symbol">C</span>
-      <span>Przestrzeń projektu<small>Centrum bezpieczeństwa</small></span>
+      <span>{{ t('nav.workspace_title') }}<small>{{ t('nav.workspace_sub') }}</small></span>
       {{ icon('chevron') }}
     </div>
 
-    <p class="nav-label">WORKSPACE</p>
+    <p class="nav-label">{{ t('nav.section_workspace') }}</p>
     <nav class="side-nav">
       {# `request.endpoint` matches the Flask view function name (e.g., 'index')
          to highlight the active sidebar link automatically. #}
       <a class="{{ 'active' if request.endpoint=='index' }}" href="{{ url_for('index') }}">
-        {{ icon('grid') }}<span>Wszystkie zgłoszenia</span>
+        {{ icon('grid') }}<span>{{ t('nav.all_reports') }}</span>
       </a>
 
       {# Authenticated-only links: `g.user` is populated from PostgreSQL on every request. #}
       {% if g.user %}
         <a class="{{ 'active' if request.endpoint=='my_reports' }}" href="{{ url_for('my_reports') }}">
-          {{ icon('folder') }}<span>Moje zgłoszenia</span>
+          {{ icon('folder') }}<span>{{ t('nav.my_reports') }}</span>
         </a>
         <a class="{{ 'active' if request.endpoint=='add_report' }}" href="{{ url_for('add_report') }}">
-          {{ icon('plus') }}<span>Nowe zgłoszenie</span>
+          {{ icon('plus') }}<span>{{ t('nav.new_report') }}</span>
         </a>
-	{# Session monitoring & remote revocation page (available to all authenticated users). #}
+        {# Session monitoring & remote revocation page (available to all authenticated users). #}
         <a class="{{ 'active' if request.endpoint=='active_sessions' }}" href="{{ url_for('active_sessions') }}">
-          {{ icon('shield') }}<span>Aktywne sesje</span>
-        </a>	
+          {{ icon('shield') }}<span>{{ t('nav.active_sessions') }}</span>
+        </a>
       {% endif %}
 
       {# Admin-only links: `admin` is injected globally by app.py's context_processor.
          Note: Hiding links here is UX only; real security is enforced server-side
          by `@admin_required` in app.py. #}
       {% if admin %}
-        <p class="nav-label">ADMINISTRACJA</p>
+        <p class="nav-label">{{ t('nav.section_admin') }}</p>
         <a class="{{ 'active' if request.endpoint=='admin_panel' }}" href="{{ url_for('admin_panel') }}">
-          {{ icon('check-shield') }}<span>Moderacja</span>
+          {{ icon('check-shield') }}<span>{{ t('nav.moderation') }}</span>
           {# `pending` is passed by `listing()` in app.py to show unapproved count. #}
           {% if pending is defined and pending %}
             <span class="nav-count">{{ pending }}</span>
           {% endif %}
         </a>
         <a class="{{ 'active' if request.endpoint=='audit_log' }}" href="{{ url_for('audit_log') }}">
-          {{ icon('activity') }}<span>Dziennik zdarzeń</span>
+          {{ icon('activity') }}<span>{{ t('nav.audit_log') }}</span>
         </a>
       {% endif %}
     </nav>
@@ -122,8 +122,8 @@
     <div class="sidebar-bottom">
       <div class="sidebar-note">
         {{ icon('shield') }}
-        <strong>Wspólne bezpieczeństwo</strong>
-        <p>Zgłaszaj. Analizuj. Naprawiaj.<br>Każde zgłoszenie ma znaczenie.</p>
+        <strong>{{ t('nav.note_title') }}</strong>
+        <p>{{ t('nav.note_line1') }}<br>{{ t('nav.note_line2') }}</p>
       </div>
 
       {% if g.user %}
@@ -131,17 +131,17 @@
           <span class="avatar">{{ g.user.username[0]|upper }}</span>
           <span class="profile-info">
             <strong>{{ g.user.username }}</strong>
-            <small>{{ 'Administrator' if admin else 'Użytkownik' }}</small>
+            <small>{{ t('nav.role_admin') if admin else t('nav.role_user') }}</small>
           </span>
           {# Logout uses a POST form + CSRF token (never a plain GET <a> link)
              to prevent cross-site forced-logout attacks. #}
           <form method="post" action="{{ url_for('logout') }}">
             {{ csrf() }}
-            <button class="icon-button" aria-label="Wyloguj" title="Wyloguj">{{ icon('logout') }}</button>
+            <button class="icon-button" aria-label="{{ t('nav.logout') }}" title="{{ t('nav.logout') }}">{{ icon('logout') }}</button>
           </form>
         </div>
       {% else %}
-        <a class="sidebar-login" href="{{ url_for('login') }}">{{ icon('login') }} Zaloguj się</a>
+        <a class="sidebar-login" href="{{ url_for('login') }}">{{ icon('login') }} {{ t('nav.login') }}</a>
       {% endif %}
     </div>
   </aside>
@@ -152,9 +152,15 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="breadcrumb-text">
-        Workspace {{ icon('chevron') }} <strong>{% block breadcrumb %}Centrum zgłoszeń{% endblock %}</strong>
+        {{ t('topbar.workspace') }} {{ icon('chevron') }} <strong>{% block breadcrumb %}{{ t('base.default_title') }}{% endblock %}</strong>
       </div>
       <div class="topbar-right">
+        <form method="post" action="{{ url_for('set_language') }}" class="lang-switch" aria-label="{{ t('lang.aria_label') }}">
+          {{ csrf() }}
+          <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+          <button type="submit" name="lang" value="en" class="{{ 'active' if lang=='en' }}" aria-pressed="{{ 'true' if lang=='en' else 'false' }}">EN</button>
+          <button type="submit" name="lang" value="pl" class="{{ 'active' if lang=='pl' }}" aria-pressed="{{ 'true' if lang=='pl' else 'false' }}">PL</button>
+        </form>
         <span class="online-dot"></span>
         <span>CyberDesk</span>
         <span class="version">v2.0</span>
@@ -167,11 +173,11 @@
       {% if demo %}
         <div class="demo-banner">
           {{ icon('info') }}
-          <span>Środowisko demonstracyjne · przykładowe zgłoszenia</span>
+          <span>{{ t('demo.banner') }}</span>
           {% if not g.user %}
-            <a href="{{ url_for('login') }}">Konta testowe</a>
+            <a href="{{ url_for('login') }}">{{ t('demo.test_accounts') }}</a>
           {% else %}
-            <span>Tryb demo</span>
+            <span>{{ t('demo.mode') }}</span>
           {% endif %}
         </div>
       {% endif %}
@@ -183,7 +189,7 @@
           <div class="flash flash-{{ category }}" role="status">
             {{ icon('info') }}
             <span>{{ message }}</span>
-            <button type="button" class="dismiss-flash" aria-label="Zamknij komunikat">×</button>
+            <button type="button" class="dismiss-flash" aria-label="{{ t('flash.dismiss') }}">×</button>
           </div>
         {% endfor %}
       {% endwith %}
@@ -193,7 +199,7 @@
 
       <footer class="page-footer">
         <span>© 2026 CyberDesk</span>
-        <span>Platforma zgłaszania podatności</span>
+        <span>{{ t('footer.tagline') }}</span>
       </footer>
     </main>
   </div>

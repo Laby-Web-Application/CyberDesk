@@ -21,8 +21,8 @@
 
 {% extends 'base.html' %}
 
-{% block title %}{{ 'Rejestracja' if mode=='register' else 'Logowanie' }}{% endblock %}
-{% block breadcrumb %}{{ 'Utwórz konto' if mode=='register' else 'Logowanie' }}{% endblock %}
+{% block title %}{{ t('auth.title_register') if mode=='register' else t('auth.title_login') }}{% endblock %}
+{% block breadcrumb %}{{ t('auth.breadcrumb_register') if mode=='register' else t('auth.breadcrumb_login') }}{% endblock %}
 
 {% block content %}
   <div class="auth-layout">
@@ -30,20 +30,20 @@
        LEFT COLUMN: MARKETING / PLATFORM OVERVIEW (Hidden on narrow screens)
        ------------------------------------------------------------------------- #}
     <section class="auth-intro">
-      <div class="eyebrow">TWÓJ WKŁAD W BEZPIECZEŃSTWO</div>
-      <h1>Małe zgłoszenie.<br>Duża różnica.</h1>
-      <p>Pomóż wykrywać problemy, dziel się wiedzą i obserwuj, jak zgłoszenia zamieniają się w rozwiązania.</p>
+      <div class="eyebrow">{{ t('auth.eyebrow') }}</div>
+      <h1>{{ t('auth.intro_line1') }}<br>{{ t('auth.intro_line2') }}</h1>
+      <p>{{ t('auth.intro_desc') }}</p>
 
       <div class="auth-features">
-        <p>{{ icon('check-circle') }} Wszystkie zgłoszenia w jednym miejscu</p>
-        <p>{{ icon('check-circle') }} Przejrzysty status każdej podatności</p>
-        <p>{{ icon('check-circle') }} Współpraca i moderowana dyskusja</p>
+        <p>{{ icon('check-circle') }} {{ t('auth.feature1') }}</p>
+        <p>{{ icon('check-circle') }} {{ t('auth.feature2') }}</p>
+        <p>{{ icon('check-circle') }} {{ t('auth.feature3') }}</p>
       </div>
 
       <div class="auth-graphic">
         {{ icon('shield') }}
         <span>CyberDesk</span>
-        <small>Zgłaszaj. Analizuj. Naprawiaj.</small>
+        <small>{{ t('auth.graphic_sub') }}</small>
       </div>
     </section>
 
@@ -52,38 +52,42 @@
        ------------------------------------------------------------------------- #}
     <section class="panel auth-card">
       <span class="auth-lock">{{ icon('login') }}</span>
-      <h2>{{ 'Utwórz konto' if mode=='register' else 'Witaj ponownie' }}</h2>
-      <p class="muted">{{ 'Zacznij zgłaszać podatności w projekcie.' if mode=='register' else 'Zaloguj się do swojej przestrzeni CyberDesk.' }}</p>
+      <h2>{{ t('auth.card_heading_register') if mode=='register' else t('auth.card_heading_login') }}</h2>
+      <p class="muted">{{ t('auth.card_sub_register') if mode=='register' else t('auth.card_sub_login') }}</p>
 
       {# `url_for(mode)` resolves to `/login` or `/register` dynamically. #}
       <form method="post" action="{{ url_for(mode) }}" class="stack-form">
         {{ csrf() }}
 
         <div>
-          <label for="username">Login</label>
+          <label for="username">{{ t('auth.username_label') }}</label>
           {# Preserves the typed username on HTTP 400/401/429 so the user doesn't
              have to retype it; server-side regex in app.py enforces the allowlist. #}
           <input id="username" name="username" required minlength="3" maxlength="50"
                  autocomplete="username"
                  value="{{ request.form.get('username','') }}"
-                 placeholder="Twój login">
+                 placeholder="{{ t('auth.username_placeholder') }}">
           {% if mode=='register' %}
-            <small>3–50 znaków: litery a–z, cyfry, kropka, - lub _.</small>
+            <small>{{ t('auth.username_hint') }}</small>
           {% endif %}
         </div>
 
         <div>
-          <label for="password">Hasło</label>
+          <label for="password">{{ t('auth.password_label') }}</label>
           <div class="password-field">
             {# Uses `autocomplete="new-password"` on registration and `current-password`
                on login so password managers fill/generate credentials accurately.
                `minlength="10"` is enforced only on registration (not login). #}
             <input id="password" type="password" name="password" required maxlength="128"
                    {% if mode=='register' %}minlength="10" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}
-                   placeholder="{{ 'Minimum 10 znaków' if mode=='register' else 'Twoje hasło' }}">
+                   placeholder="{{ t('auth.password_placeholder_register') if mode=='register' else t('auth.password_placeholder_login') }}">
             {# `type="button"` prevents clicking the eye icon from submitting the form.
                Toggled by `static/app.js` via `data-target="password"`. #}
-            <button type="button" class="password-toggle" aria-label="Pokaż hasło" data-target="password">
+            <button type="button" class="password-toggle"
+                    aria-label="{{ t('auth.show_password') }}"
+                    data-target="password"
+                    data-show-label="{{ t('auth.show_password') }}"
+                    data-hide-label="{{ t('auth.hide_password') }}">
               {{ icon('eye') }}
             </button>
           </div>
@@ -92,23 +96,23 @@
         {# Password confirmation field shown only during account creation. #}
         {% if mode=='register' %}
           <div>
-            <label for="confirm_password">Powtórz hasło</label>
+            <label for="confirm_password">{{ t('auth.confirm_password_label') }}</label>
             <input id="confirm_password" type="password" name="confirm_password" required
                    minlength="10" maxlength="128" autocomplete="new-password"
-                   placeholder="Wpisz hasło ponownie">
+                   placeholder="{{ t('auth.confirm_password_placeholder') }}">
           </div>
         {% endif %}
 
         <button class="button button-primary full-width">
-          {{ 'Zarejestruj się' if mode=='register' else 'Zaloguj się' }} {{ icon('arrow-right') }}
+          {{ t('auth.submit_register') if mode=='register' else t('auth.submit_login') }} {{ icon('arrow-right') }}
         </button>
       </form>
 
       {# Mode switcher link between `/login` and `/register`. #}
       <p class="auth-switch">
-        {{ 'Masz już konto?' if mode=='register' else 'Nie masz konta?' }}
+        {{ t('auth.switch_to_login_prompt') if mode=='register' else t('auth.switch_to_register_prompt') }}
         <a href="{{ url_for('login' if mode=='register' else 'register') }}">
-          {{ 'Zaloguj się' if mode=='register' else 'Utwórz konto' }}
+          {{ t('auth.switch_to_login_link') if mode=='register' else t('auth.switch_to_register_link') }}
         </a>
       </p>
 
@@ -116,14 +120,14 @@
          Disabled in production by setting `DEMO_MODE=0` in GitHub Variables. #}
       {% if demo and mode=='login' %}
         <details class="demo-accounts" open>
-          <summary>Konta demonstracyjne</summary>
+          <summary>{{ t('auth.demo_summary') }}</summary>
           <dl>
-            <dt>Administrator</dt>
+            <dt>{{ t('auth.demo_admin') }}</dt>
             <dd><code>admin</code> / <code>CyberDeskAdmin!2026</code></dd>
-            <dt>Użytkownik</dt>
+            <dt>{{ t('auth.demo_user') }}</dt>
             <dd><code>user</code> / <code>CyberDeskUser!2026</code></dd>
           </dl>
-          <p>Możesz też utworzyć własne konto.</p>
+          <p>{{ t('auth.demo_note') }}</p>
         </details>
       {% endif %}
     </section>
