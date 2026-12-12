@@ -95,13 +95,16 @@ Resources:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref IGW
 
+  # VPC Flow Logs (CIS AWS Benchmark 3.9): records rejected network traffic
+  # across the VPC to CloudWatch Logs (7-day retention) for port-scan and
+  # unauthorized-access detection, using a least-privilege IAM publishing role.
   VPCFlowLogGroup:
     Type: AWS::Logs::LogGroup
     Metadata:
       checkov:
         skip:
           - id: CKV_AWS_158
-            comment: Domyslne szyfrowanie CloudWatch Logs (kontrola kosztow demo)
+            comment: Default CloudWatch Logs server-side encryption used to control demo stack KMS costs.
     Properties:
       LogGroupName: !Sub '/aws/vpc/flowlogs-${AWS::StackName}'
       RetentionInDays: 7
@@ -680,6 +683,27 @@ Resources:
             #!/bin/bash
             set -euxo pipefail
             dnf install -y docker
+
+            # Docker Daemon Hardening (CIS Docker Benchmark Section 2):
+            # - icc: false              -> disables unrestricted inter-container traffic on default bridge.
+            # - live-restore: true      -> keeps containers running across daemon restarts/upgrades.
+            # - no-new-privileges: true -> blocks privilege escalation via setuid/setgid by default.
+            # - json-file log rotation  -> caps container logs at 30 MB (3 x 10 MB) to prevent disk exhaustion.
+            install -d -m 755 /etc/docker
+            cat > /etc/docker/daemon.json <<'DOCKERCFG'
+            {
+              "icc": false,
+              "live-restore": true,
+              "no-new-privileges": true,
+              "log-driver": "json-file",
+              "log-opts": {
+                "max-size": "10m",
+                "max-file": "3"
+              }
+            }
+            DOCKERCFG
+            chmod 644 /etc/docker/daemon.json
+
             systemctl enable --now docker
             install -d -m 700 /etc/cyberdesk
 
@@ -758,11 +782,14 @@ Resources:
             #   --tmpfs /tmp:...          : 16 MB RAM-only /tmp with noexec,nosuid,nodev.
             #   --cap-drop ALL            : Drops all Linux kernel capabilities.
             #   --security-opt no-new-... : Blocks privilege escalation via setuid binaries.
+            #   --memory 512m             : Caps container RAM to prevent OOM DoS (CIS Docker 5.10).
+            #   --pids-limit 100          : Caps container process/thread count against fork bombs (CIS Docker 5.28).
             docker rm -f cyberdesk >/dev/null 2>&1 || true
             docker run -d --name cyberdesk --restart unless-stopped -p 5000:5000 \
               --env-file /etc/cyberdesk/app.env \
               --read-only --tmpfs /tmp:size=16M,noexec,nosuid,nodev \
               --cap-drop ALL --security-opt no-new-privileges:true \
+              --memory 512m --pids-limit 100 \
               "$IMAGE"
 
             # Wait up to 180s for `entrypoint.sh` -> `bootstrap_db.py` -> Gunicorn -> `/health`.
@@ -833,6 +860,11 @@ Resources:
       DBSubnetGroupDescription: Prywatne podsieci dla RDS
       SubnetIds: [!Ref DBSubnetA, !Ref DBSubnetB]
   
+  # PostgreSQL 15 Hardening (CIS PostgreSQL Benchmark):
+  # - rds.force_ssl: 1      -> server rejects any unencrypted client connection.
+  # - log_connections: 1    -> logs every connection attempt for security auditing.
+  # - log_disconnections: 1 -> logs session termination and duration.
+  # - log_statement: ddl    -> audits schema-modifying statements (CREATE/ALTER/DROP).
   DBParameterGroup:
     Type: AWS::RDS::DBParameterGroup
     Properties:
@@ -842,6 +874,7 @@ Resources:
         rds.force_ssl: '1'
         log_connections: '1'
         log_disconnections: '1'
+        log_statement: ddl
 
   RDSDatabase:
     Type: AWS::RDS::DBInstance
@@ -884,6 +917,9 @@ Resources:
       CopyTagsToSnapshot: true
       BackupRetentionPeriod: 1
       DeletionProtection: false
+      # Streams PostgreSQL connection, disconnection, and DDL audit logs to CloudWatch Logs.
+      EnableCloudwatchLogsExports:
+        - postgresql
 
   # ----------------------------------------------------------------------------
   # 15. AUTOMATED TLS CERTIFICATE (ACM) & DNS RECORD (ROUTE 53)
