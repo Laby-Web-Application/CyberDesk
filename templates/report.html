@@ -15,7 +15,7 @@
 {% extends 'base.html' %}
 
 {% block title %}CD-{{ '%03d'|format(report.id) }} · {{ report.title }}{% endblock %}
-{% block breadcrumb %}Szczegóły zgłoszenia{% endblock %}
+{% block breadcrumb %}{{ t('report.breadcrumb') }}{% endblock %}
 
 {% block content %}
   {# ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@
      --------------------------------------------------------------------------- #}
   <a class="back-link"
      href="{{ url_for('admin_panel') if admin and not report.approved else url_for('my_reports') if not report.approved else url_for('index') }}">
-    {{ icon('arrow-left') }} Wróć do listy zgłoszeń
+    {{ icon('arrow-left') }} {{ t('report.back_to_list') }}
   </a>
 
   {# ---------------------------------------------------------------------------
@@ -35,14 +35,14 @@
      --------------------------------------------------------------------------- #}
   <div class="detail-heading">
     <div class="eyebrow">
-      CD-{{ '%03d'|format(report.id) }} <span class="separator">/</span> ZGŁOSZENIE PODATNOŚCI
+      CD-{{ '%03d'|format(report.id) }} <span class="separator">/</span> {{ t('report.eyebrow_suffix') }}
     </div>
     <h1>{{ report.title }}</h1>
     <div class="detail-tags">
       {{ badge(report) }}
       {{ status_badge(report) }}
       {% if not report.approved %}
-        <span class="pending-label">{{ icon('clock') }} Oczekuje na akceptację</span>
+        <span class="pending-label">{{ icon('clock') }} {{ t('index.pending_label') }}</span>
       {% endif %}
     </div>
   </div>
@@ -51,7 +51,7 @@
   {% if not report.approved %}
     <div class="inline-info pending-info">
       {{ icon('info') }}
-      <span>To zgłoszenie jest widoczne tylko dla autora i administratora. Komentowanie będzie dostępne po publikacji.</span>
+      <span>{{ t('report.pending_banner') }}</span>
     </div>
   {% endif %}
 
@@ -65,7 +65,7 @@
       <section class="panel detail-description">
         <div class="section-title">
           {{ icon('file') }}
-          <h2>Opis podatności</h2>
+          <h2>{{ t('report.description_heading') }}</h2>
         </div>
         <div class="report-description">{{ report.description }}</div>
       </section>
@@ -78,7 +78,7 @@
       <section class="panel comments-panel" id="comments">
         <div class="section-title">
           {{ icon('message') }}
-          <h2>Dyskusja <span class="count">{{ comments|length }}</span></h2>
+          <h2>{{ t('report.discussion_heading') }} <span class="count">{{ comments|length }}</span></h2>
         </div>
 
         {% for c in comments %}
@@ -95,9 +95,9 @@
                 {% if g.user and (admin or c.author==g.user.username) %}
                   <form method="post"
                         action="{{ url_for('delete_comment', comment_id=c.id) }}"
-                        data-confirm="Usunąć ten komentarz?">
+                        data-confirm="{{ t('report.delete_comment_confirm') }}">
                     {{ csrf() }}
-                    <button class="text-button danger-text" aria-label="Usuń komentarz {{ c.id }}">Usuń</button>
+                    <button class="text-button danger-text" aria-label="{{ t('report.delete_comment_aria', id=c.id) }}">{{ t('report.delete_btn') }}</button>
                   </form>
                 {% endif %}
               </div>
@@ -105,7 +105,7 @@
             </div>
           </article>
         {% else %}
-          <p class="muted comment-empty">Nie ma jeszcze komentarzy. Rozpocznij dyskusję.</p>
+          <p class="muted comment-empty">{{ t('report.no_comments') }}</p>
         {% endfor %}
 
         {# Comment submission form:
@@ -117,18 +117,18 @@
                 action="{{ url_for('add_comment', report_id=report.id) }}"
                 class="stack-form comment-form">
             {{ csrf() }}
-            <label for="content">Dodaj komentarz</label>
+            <label for="content">{{ t('report.add_comment_label') }}</label>
             <textarea id="content" name="content" required maxlength="2000" rows="3"
-                      placeholder="Dodaj informacje, które pomogą w analizie…"></textarea>
+                      placeholder="{{ t('report.add_comment_placeholder') }}"></textarea>
             <div class="comment-submit">
-              <small>Maksymalnie 2000 znaków.</small>
-              <button class="button button-primary button-small">{{ icon('send') }} Dodaj komentarz</button>
+              <small>{{ t('report.add_comment_hint') }}</small>
+              <button class="button button-primary button-small">{{ icon('send') }} {{ t('report.add_comment_btn') }}</button>
             </div>
           </form>
         {% elif not g.user %}
           <div class="inline-info">
             {{ icon('login') }}
-            <span><a href="{{ url_for('login') }}">Zaloguj się</a>, aby dołączyć do dyskusji.</span>
+            <span><a href="{{ url_for('login') }}">{{ t('report.login_to_comment_link') }}</a>{{ '' if lang=='pl' else ' ' }}{{ t('report.login_to_comment_rest') }}</span>
           </div>
         {% endif %}
       </section>
@@ -139,27 +139,27 @@
        ------------------------------------------------------------------------- #}
     <aside class="detail-aside">
       <section class="panel metadata-panel">
-        <h2>Szczegóły</h2>
+        <h2>{{ t('report.meta_heading') }}</h2>
         <dl>
-          <dt>Autor zgłoszenia</dt>
+          <dt>{{ t('report.meta_author') }}</dt>
           <dd class="author-cell">
             <span class="mini-avatar">{{ report.author[0]|upper }}</span>{{ report.author }}
           </dd>
-          <dt>Utworzono</dt>
+          <dt>{{ t('report.meta_created') }}</dt>
           <dd>{{ report.created_at|shortdate }}</dd>
-          <dt>Ostatnia zmiana</dt>
+          <dt>{{ t('report.meta_updated') }}</dt>
           <dd>{{ report.updated_at|shortdate }}</dd>
-          <dt>Publikacja</dt>
+          <dt>{{ t('report.meta_publication') }}</dt>
           <dd>
             <span class="dot {{ 'green-dot' if report.approved else 'amber-dot' }}"></span>
-            {{ 'Opublikowane' if report.approved else 'Do akceptacji' }}
+            {{ t('report.meta_published') if report.approved else t('report.meta_pending') }}
           </dd>
         </dl>
 
         {# `can_edit` is computed in app.py (`is_admin() or author == current user`). #}
         {% if can_edit %}
           <a class="button button-light full-width" href="{{ url_for('edit_report', report_id=report.id) }}">
-            {{ icon('edit') }} Edytuj zgłoszenie
+            {{ icon('edit') }} {{ t('report.edit_btn') }}
           </a>
         {% endif %}
       </section>
@@ -167,14 +167,14 @@
       {# Admin-only moderation panel (server-side protected by `@admin_required`). #}
       {% if admin %}
         <section class="panel moderation-panel">
-          <h2>{{ icon('check-shield') }} Moderacja</h2>
+          <h2>{{ icon('check-shield') }} {{ t('report.moderation_heading') }}</h2>
 
           {# 1. Approve & publish pending report #}
           {% if not report.approved %}
             <form method="post" action="{{ url_for('approve_report', report_id=report.id) }}">
               {{ csrf() }}
               <button class="button button-primary full-width">
-                {{ icon('check-circle') }} Zaakceptuj i opublikuj
+                {{ icon('check-circle') }} {{ t('report.approve_btn') }}
               </button>
             </form>
           {% endif %}
@@ -183,24 +183,24 @@
           <form method="post" action="{{ url_for('change_status', report_id=report.id) }}" class="stack-form">
             {{ csrf() }}
             <div>
-              <label for="report_status">Status zgłoszenia</label>
+              <label for="report_status">{{ t('report.status_label') }}</label>
               <select id="report_status" name="status">
                 {% for s in statuses %}
-                  <option {{ 'selected' if report.status==s }}>{{ s }}</option>
+                  <option value="{{ s }}" {{ 'selected' if report.status==s }}>{{ s|status_label }}</option>
                 {% endfor %}
               </select>
             </div>
-            <button class="button button-light full-width">Zapisz status</button>
+            <button class="button button-light full-width">{{ t('report.save_status_btn') }}</button>
           </form>
 
           {# 3. Permanently delete report (triggers ON DELETE CASCADE on comments) #}
           <form method="post"
                 action="{{ url_for('delete_report', report_id=report.id) }}"
                 class="delete-form"
-                data-confirm="Usunąć zgłoszenie i wszystkie jego komentarze? Tej operacji nie można cofnąć.">
+                data-confirm="{{ t('report.delete_confirm') }}">
             {{ csrf() }}
             <button class="button button-danger-light full-width">
-              {{ icon('trash') }} {{ 'Odrzuć i usuń' if not report.approved else 'Usuń zgłoszenie' }}
+              {{ icon('trash') }} {{ t('report.reject_delete_btn') if not report.approved else t('report.delete_report_btn') }}
             </button>
           </form>
         </section>

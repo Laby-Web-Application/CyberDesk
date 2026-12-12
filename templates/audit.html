@@ -13,15 +13,15 @@
 
 {% extends 'base.html' %}
 
-{% block title %}Dziennik zdarzeń{% endblock %}
-{% block breadcrumb %}Dziennik zdarzeń{% endblock %}
+{% block title %}{{ t('audit.title') }}{% endblock %}
+{% block breadcrumb %}{{ t('audit.breadcrumb') }}{% endblock %}
 
 {% block content %}
   <div class="page-heading">
     <div>
-      <div class="eyebrow">ADMINISTRACJA</div>
-      <h1>Dziennik zdarzeń</h1>
-      <p>Ostatnie 100 zmian dotyczących zgłoszeń i komentarzy.</p>
+      <div class="eyebrow">{{ t('audit.eyebrow') }}</div>
+      <h1>{{ t('audit.heading') }}</h1>
+      <p>{{ t('audit.subheading') }}</p>
     </div>
   </div>
 
@@ -30,11 +30,11 @@
       <table class="reports-table audit-table">
         <thead>
           <tr>
-            <th>Data</th>
-            <th>Użytkownik</th>
-            <th>Zdarzenie</th>
-            <th>Zgłoszenie</th>
-            <th>Szczegóły</th>
+            <th>{{ t('audit.col_date') }}</th>
+            <th>{{ t('audit.col_user') }}</th>
+            <th>{{ t('audit.col_event') }}</th>
+            <th>{{ t('audit.col_report') }}</th>
+            <th>{{ t('audit.col_details') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -43,10 +43,10 @@
               {# `shortdate` converts UTC timestamps to Europe/Warsaw local time. #}
               <td>{{ e.created_at|shortdate }}</td>
               <td>{{ e.actor }}</td>
-              <td>{{ e.event }}</td>
+              <td>{{ e.event|audit_event_label }}</td>
               {# Zero-pad report ID if present; otherwise show an em-dash. #}
               <td>{{ 'CD-%03d'|format(e.report_id) if e.report_id else '—' }}</td>
-              <td>{{ e.detail or '—' }}</td>
+              <td>{{ audit_detail_label(e.event, e.detail) }}</td>
             </tr>
           {% else %}
             {# Fallback shown when the audit_events table is empty. #}
@@ -54,8 +54,8 @@
               <td colspan="5">
                 <div class="empty-state">
                   {{ icon('activity') }}
-                  <h3>Brak zdarzeń</h3>
-                  <p>Nowe działania pojawią się tutaj automatycznie.</p>
+                  <h3>{{ t('audit.empty_title') }}</h3>
+                  <p>{{ t('audit.empty_desc') }}</p>
                 </div>
               </td>
             </tr>

@@ -5,7 +5,7 @@
    Rendered by: `active_sessions()` in app.py (`/sessions`, `@login_required`)
    Receives:
      - `sessions`    : Active (non-revoked) rows from `user_sessions`
-     - `current_sid` : The viewer's own session ID (highlighted as "Bieżąca sesja")
+     - `current_sid` : The viewer's own session ID (highlighted as "Current session")
 
    Security Guarantees:
      - Scope Isolation: Regular users only receive their own sessions from app.py;
@@ -18,15 +18,15 @@
 
 {% extends 'base.html' %}
 
-{% block title %}Aktywne sesje{% endblock %}
-{% block breadcrumb %}Aktywne sesje{% endblock %}
+{% block title %}{{ t('sessions.title') }}{% endblock %}
+{% block breadcrumb %}{{ t('sessions.breadcrumb') }}{% endblock %}
 
 {% block content %}
   <div class="page-heading">
     <div>
-      <div class="eyebrow">BEZPIECZEŃSTWO KONTA</div>
-      <h1>{{ 'Monitoring aktywnych sesji' if admin else 'Twoje aktywne sesje' }}</h1>
-      <p>Podgląd zalogowanych urządzeń i możliwość natychmiastowego zakończenia wybranej sesji.</p>
+      <div class="eyebrow">{{ t('sessions.eyebrow') }}</div>
+      <h1>{{ t('sessions.heading_admin') if admin else t('sessions.heading_user') }}</h1>
+      <p>{{ t('sessions.subheading') }}</p>
     </div>
   </div>
 
@@ -36,12 +36,12 @@
         <thead>
           <tr>
             {# Username column is shown only in the global admin monitoring view. #}
-            {% if admin %}<th>Użytkownik</th>{% endif %}
-            <th>Adres IP</th>
-            <th>Przeglądarka (User-Agent)</th>
-            <th>Zalogowano</th>
-            <th>Ostatnia aktywność</th>
-            <th>Akcja</th>
+            {% if admin %}<th>{{ t('sessions.col_user') }}</th>{% endif %}
+            <th>{{ t('sessions.col_ip') }}</th>
+            <th>{{ t('sessions.col_ua') }}</th>
+            <th>{{ t('sessions.col_login') }}</th>
+            <th>{{ t('sessions.col_last_seen') }}</th>
+            <th>{{ t('sessions.col_action') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -53,7 +53,7 @@
                 {# Visually mark the viewer's own browser session so they don't
                    accidentally log themselves out while revoking another device. #}
                 {% if s.id == current_sid %}
-                  <span class="pending-label">Bieżąca sesja</span>
+                  <span class="pending-label">{{ t('sessions.current_badge') }}</span>
                 {% endif %}
               </td>
               <td>{{ s.user_agent }}</td>
@@ -63,9 +63,9 @@
               <td>
                 <form method="post"
                       action="{{ url_for('revoke_session', sid=s.id) }}"
-                      data-confirm="Zakończyć tę sesję?">
+                      data-confirm="{{ t('sessions.revoke_confirm') }}">
                   {{ csrf() }}
-                  <button class="text-button danger-text">Zakończ</button>
+                  <button class="text-button danger-text">{{ t('sessions.revoke_btn') }}</button>
                 </form>
               </td>
             </tr>
@@ -75,7 +75,7 @@
               <td colspan="{{ 6 if admin else 5 }}">
                 <div class="empty-state">
                   {{ icon('shield') }}
-                  <h3>Brak aktywnych sesji</h3>
+                  <h3>{{ t('sessions.empty_title') }}</h3>
                 </div>
               </td>
             </tr>
