@@ -104,6 +104,10 @@ services:
     # Prevents processes from gaining extra privileges via setuid/setgid binaries.
     security_opt:
       - no-new-privileges:true
+    # Caps container memory (CIS Docker 5.10) and process/thread count (CIS Docker 5.28)
+    # to mitigate memory-exhaustion DoS and fork-bomb attacks.
+    mem_limit: 512m
+    pids_limit: 100
     # Caps Gunicorn stdout access logs at 30 MB total (3 x 10 MB).
     logging:
       driver: json-file

@@ -66,11 +66,19 @@ USER cyberdesk
 # (Does not publish the port by itself; -p 5000:5000 in docker run/compose does.)
 EXPOSE 5000
 
-# 8. CONTAINER STARTUP CHAIN (ENTRYPOINT + CMD)
+# 8. CONTAINER HEALTHCHECK (CIS Docker Benchmark 4.6)
+# Uses Python's stdlib `urllib.request` (since `curl` and `wget` are omitted from
+# `python:3.12-slim`) to verify that Gunicorn and PostgreSQL (`SELECT 1`) are
+# healthy via `/health`.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+
+# 9. CONTAINER STARTUP CHAIN (ENTRYPOINT + CMD)
 # Docker combines these into: `sh entrypoint.sh python -m gunicorn ...`
 # - ENTRYPOINT runs first: initializes/migrates the DB as the schema owner,
 #   drops the admin password, and switches to the restricted `cyberdesk_app` user.
 # - CMD is passed as "$@" to entrypoint.sh, which executes hardened Gunicorn as PID 1:
+#     --config gunicorn.conf.py                   : Suppresses the `Server: gunicorn` header.
 #     --bind 0.0.0.0:5000                         : Listen on all container interfaces on port 5000.
 #     --workers 2 --threads 4                     : 2 worker processes x 4 threads (8 concurrent requests).
 #     --timeout 30 --graceful-timeout 30          : Prevent hung workers from exhausting capacity.
@@ -78,20 +86,4 @@ EXPOSE 5000
 #     --access-logfile -                          : Stream HTTP access logs to stdout.
 #     app:app                                     : Load the `app` Flask instance from `app.py`.
 ENTRYPOINT ["sh", "entrypoint.sh"]
-CMD ["python", "-m", "gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--timeout", "30", "--graceful-timeout", "30", "--limit-request-line", "4094", "--limit-request-fields", "50", "--limit-request-field_size", "4096", "--access-logfile", "-", "app:app"]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+CMD ["python", "-m", "gunicorn", "--config", "gunicorn.conf.py", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "--timeout", "30", "--graceful-timeout", "30", "--limit-request-line", "4094", "--limit-request-fields", "50", "--limit-request-field_size", "4096", "--access-logfile", "-", "app:app"]
