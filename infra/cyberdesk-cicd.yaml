@@ -16,9 +16,9 @@
 
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  CyberDesk CI/CD bootstrap (L5/L6) - stawiany RAZ, recznie, przez admina konta.
-  GitHub OIDC (bez dlugozyjacych kluczy) + ECR + rola deployu dla GitHub Actions
-  + rola wykonawcza CloudFormation. Niezalezny od stacku aplikacji (brak VPC i domeny).
+  CyberDesk CI/CD bootstrap (L5/L6) - deployed ONCE, manually, by an account admin.
+  GitHub OIDC (no long-lived keys) + ECR + GitHub Actions deploy role
+  + CloudFormation execution role. Independent of the application stack (no VPC or domain).
 
 # ------------------------------------------------------------------------------
 # PARAMETERS (Configurable inputs when creating the stack in AWS Console)
@@ -27,11 +27,11 @@ Parameters:
   GitHubRepo:
     Type: String
     Default: Laby-Web-Application/CyberDesk
-    Description: owner/repo, ktore moze przyjac role deployu
+    Description: owner/repo allowed to assume the deploy role
   GitHubEnvironment:
     Type: String
     Default: production
-    Description: Environment w GitHub (z wymaganym zatwierdzeniem) - tylko joby z niego dostaja dostep do AWS
+    Description: GitHub Environment (with required approval) - only jobs in this environment get AWS access
   AppStackName:
     Type: String
     Default: CyberDesk
@@ -45,8 +45,8 @@ Parameters:
     Type: String
     Default: ''
     Description: >-
-      Zostaw puste. Wypelnij tylko jesli na koncie JUZ istnieje provider
-      token.actions.githubusercontent.com (IAM -> Identity providers) - wtedy podaj jego ARN.
+      Leave blank. Fill in only if the token.actions.githubusercontent.com provider
+      ALREADY exists in the account (IAM -> Identity providers) - then provide its ARN.
 
 # ------------------------------------------------------------------------------
 # CONDITIONS
@@ -95,7 +95,7 @@ Resources:
       # Automatically delete old images beyond the 10 most recent to keep storage costs near $0.
       LifecyclePolicy:
         LifecyclePolicyText: >-
-          {"rules":[{"rulePriority":1,"description":"trzymaj 10 ostatnich obrazow",
+          {"rules":[{"rulePriority":1,"description":"keep last 10 images",
           "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
           "action":{"type":"expire"}}]}
 
