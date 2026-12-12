@@ -10,9 +10,9 @@
 
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  CyberDesk - trojwarstwowa architektura AWS (ALB + ASG + RDS Multi-AZ).
-  Aplikacja jest dostarczana jako obraz z ECR i wdrazana przez pipeline CI/CD (SSM Run Command).
-  Wdrazany przez GitHub Actions (.github/workflows/deploy.yml) z rola wykonawcza CloudFormation.
+  CyberDesk - three-tier AWS architecture (ALB + ASG + RDS Multi-AZ).
+  The application is delivered as an ECR image and deployed via the CI/CD pipeline (SSM Run Command).
+  Deployed by GitHub Actions (.github/workflows/deploy.yml) using the CloudFormation execution role.
 
 # ------------------------------------------------------------------------------
 # 1. PARAMETERS
@@ -22,11 +22,11 @@ Parameters:
     Type: String
     # Route 53 Hosted Zone IDs always start with 'Z' followed by uppercase alphanumerics.
     AllowedPattern: '^Z[A-Z0-9]+$'
-    Description: ID strefy Route 53 dla cyberdesk.com.pl (Route 53 -> Hosted zones)
+    Description: Route 53 Hosted Zone ID for cyberdesk.com.pl (Route 53 -> Hosted zones)
   DomainName:
     Type: String
     Default: app.cyberdesk.com.pl
-    Description: Pelna nazwa subdomeny dla aplikacji
+    Description: Full subdomain name for the application
   # Dynamically resolves to the newest patched Amazon Linux 2023 AMI at deploy time
   # so we never hardcode stale AMI IDs that vary by AWS region.
   LatestAmiId:
@@ -38,27 +38,27 @@ Parameters:
   EcrRepositoryName:
     Type: String
     Default: cyberdesk
-    Description: Repozytorium ECR z obrazem aplikacji (tworzone przez infra/cyberdesk-cicd.yaml)
+    Description: ECR repository containing the application image (created by infra/cyberdesk-cicd.yaml)
   ImageTagParameterName:
     Type: String
     Default: /cyberdesk/image-tag
-    Description: Parametr SSM z aktualnie wdrozonym tagiem obrazu (ustawia go pipeline)
+    Description: SSM parameter holding the currently deployed image tag (set by the pipeline)
   DemoMode:
     Type: String
     Default: '1'
     AllowedValues: ['0', '1']
     Description: >-
-      1 = konta demonstracyjne z jawnymi haslami (na prezentacje).
-      Na publicznej domenie to ryzyko - po prezentacji ustawcie 0.
+      1 = demo accounts with plaintext passwords (for presentations).
+      Risky on a public domain - set to 0 after the presentation.
   DBEngineVersion:
     Type: String
     Default: '15'
-    Description: Wersja PostgreSQL (L3 - PostgreSQL 15); sama wersja glowna = domyslna wersja poboczna RDS
+    Description: PostgreSQL version (L3 - PostgreSQL 15); major version only = default RDS minor version
   DBMultiAZ:
     Type: String
     Default: 'true'
     AllowedValues: ['true', 'false']
-    Description: Multi-AZ dla RDS (wymaganie L3); 'false' obniza koszt podczas testow
+    Description: Multi-AZ for RDS (L3 requirement); 'false' lowers cost during testing
   EnableGuardDuty:
     Type: String
     Default: 'false'
@@ -269,7 +269,7 @@ Resources:
           - id: CKV_AWS_260
             comment: Port 80 is open exclusively for permanent 301 redirects to HTTPS.
     Properties:
-      GroupDescription: HTTP (tylko przekierowanie) i HTTPS z internetu do ALB
+      GroupDescription: HTTP (redirect only) and HTTPS from the internet to ALB
       VpcId: !Ref VPC
       SecurityGroupIngress:
         - Description: HTTPS
@@ -277,7 +277,7 @@ Resources:
           FromPort: 443
           ToPort: 443
           CidrIp: 0.0.0.0/0
-        - Description: HTTP - tylko przekierowanie 301 na HTTPS
+        - Description: HTTP - 301 redirect to HTTPS only
           IpProtocol: tcp
           FromPort: 80
           ToPort: 80
@@ -287,10 +287,10 @@ Resources:
   AppSG:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Ruch HTTP 5000 z ALB do EC2
+      GroupDescription: HTTP port 5000 traffic from ALB to EC2
       VpcId: !Ref VPC
       SecurityGroupIngress:
-        - Description: Aplikacja tylko z ALB
+        - Description: Application traffic from ALB only
           IpProtocol: tcp
           FromPort: 5000
           ToPort: 5000
@@ -300,10 +300,10 @@ Resources:
   DBSG:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Ruch PostgreSQL 5432 z EC2 do RDS
+      GroupDescription: PostgreSQL port 5432 traffic from EC2 to RDS
       VpcId: !Ref VPC
       SecurityGroupIngress:
-        - Description: PostgreSQL tylko z warstwy aplikacji
+        - Description: PostgreSQL from application tier only
           IpProtocol: tcp
           FromPort: 5432
           ToPort: 5432
@@ -559,7 +559,7 @@ Resources:
           - id: CKV_AWS_149
             comment: Encrypted with AWS-managed key (aws/secretsmanager) instead of a customer-managed KMS key for cost control.
     Properties:
-      Description: CyberDesk - wlasciciel schematu / master RDS
+      Description: CyberDesk - schema owner / RDS master credentials
       GenerateSecretString:
         SecretStringTemplate: '{"username":"cyberdesk"}'
         GenerateStringKey: password
@@ -573,9 +573,9 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_149
-            comment: Szyfrowanie kluczem zarzadzanym przez AWS (aws/secretsmanager) zamiast wlasnego KMS - koszt
+            comment: Encrypted with AWS-managed key (aws/secretsmanager) instead of a customer-managed KMS key for cost control.
     Properties:
-      Description: CyberDesk - ograniczony uzytkownik runtime (cyberdesk_app)
+      Description: CyberDesk - restricted runtime user (cyberdesk_app)
       GenerateSecretString:
         SecretStringTemplate: '{"username":"cyberdesk_app"}'
         GenerateStringKey: password
@@ -589,9 +589,9 @@ Resources:
       checkov:
         skip:
           - id: CKV_AWS_149
-            comment: Szyfrowanie kluczem zarzadzanym przez AWS (aws/secretsmanager) zamiast wlasnego KMS - koszt
+            comment: Encrypted with AWS-managed key (aws/secretsmanager) instead of a customer-managed KMS key for cost control.
     Properties:
-      Description: CyberDesk - SECRET_KEY Flaska (wspolny dla wszystkich instancji za ALB)
+      Description: CyberDesk - Flask SECRET_KEY (shared across all instances behind ALB)
       GenerateSecretString:
         SecretStringTemplate: '{}'
         GenerateStringKey: secret_key
@@ -738,10 +738,10 @@ Resources:
             if [ -z "$TAG" ]; then
               TAG=$(aws ssm get-parameter --region "$REGION" --name "$TAG_PARAM" --query Parameter.Value --output text 2>/dev/null || true)
             fi
-            if [ -z "$TAG" ] || [ "$TAG" = "None" ]; then echo "Brak opublikowanego obrazu - pomijam"; exit 0; fi
+            if [ -z "$TAG" ] || [ "$TAG" = "None" ]; then echo "No published image found - skipping"; exit 0; fi
 
             # Strict input validation on image tag before passing it to `docker`.
-            case "$TAG" in *[!A-Za-z0-9._-]*) echo "Nieprawidlowy tag: $TAG"; exit 1;; esac
+            case "$TAG" in *[!A-Za-z0-9._-]*) echo "Invalid tag: $TAG"; exit 1;; esac
 
             # Wait for the Docker daemon to finish starting.
             for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
@@ -752,7 +752,7 @@ Resources:
             # Idempotency check: skip restart if this exact image is already running & healthy.
             if [ "$(docker inspect -f '{{.Config.Image}}' cyberdesk 2>/dev/null || true)" = "$IMAGE" ] \
                && curl -fsS http://127.0.0.1:5000/health >/dev/null 2>&1; then
-              echo "Wersja $TAG juz dziala - bez zmian"; exit 0
+              echo "Version $TAG already running - no changes"; exit 0
             fi
 
             # Authenticate to ECR and pull the immutable commit-SHA image.
@@ -795,19 +795,19 @@ Resources:
             # Wait up to 180s for `entrypoint.sh` -> `bootstrap_db.py` -> Gunicorn -> `/health`.
             for _ in $(seq 1 60); do
               if curl -fsS http://127.0.0.1:5000/health >/dev/null 2>&1; then
-                echo "Wdrozono $TAG"
+                echo "Deployed $TAG"
                 # Reclaim disk space by pruning old unused images (>24h).
                 docker image prune -af --filter "until=24h" >/dev/null 2>&1 || true
                 exit 0
               fi
               sleep 3
             done
-            echo "Health check nie przeszedl po wdrozeniu $TAG"; docker logs --tail 80 cyberdesk; exit 1
+            echo "Health check failed after deploying $TAG"; docker logs --tail 80 cyberdesk; exit 1
             DEPLOY
             chmod 750 /usr/local/bin/cyberdesk-deploy.sh
 
             # Auto-deploy the current release immediately on first boot (e.g., scale-out event).
-            /usr/local/bin/cyberdesk-deploy.sh || echo "Pierwsze wdrozenie nieudane - zrobi to pipeline"
+            /usr/local/bin/cyberdesk-deploy.sh || echo "Initial deploy failed - pipeline will retry"
 
   # ----------------------------------------------------------------------------
   # 13. AUTO SCALING GROUP & CPU TARGET TRACKING
@@ -857,7 +857,7 @@ Resources:
   DBSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
-      DBSubnetGroupDescription: Prywatne podsieci dla RDS
+      DBSubnetGroupDescription: Private subnets for RDS
       SubnetIds: [!Ref DBSubnetA, !Ref DBSubnetB]
   
   # PostgreSQL 15 Hardening (CIS PostgreSQL Benchmark):
@@ -868,7 +868,7 @@ Resources:
   DBParameterGroup:
     Type: AWS::RDS::DBParameterGroup
     Properties:
-      Description: CIS PostgreSQL hardening - wymuszenie SSL i logowania polaczen
+      Description: CIS PostgreSQL hardening - enforce SSL and connection logging
       Family: postgres15
       Parameters:
         rds.force_ssl: '1'
@@ -951,10 +951,10 @@ Resources:
 # ------------------------------------------------------------------------------
 Outputs:
   AppURL:
-    Description: Adres aplikacji
+    Description: Application URL
     Value: !Sub https://${DomainName}
   ALBDNSName:
-    Description: Adres DNS Load Balancera
+    Description: Load Balancer DNS name
     Value: !GetAtt ALB.DNSName
   AutoScalingGroupName:
     Value: !Ref ASG
