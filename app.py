@@ -27,8 +27,9 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 import click
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -36,6 +37,19 @@ from flask import Flask, abort, current_app, flash, g, redirect, render_template
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
+
+from i18n import (
+    DEFAULT_LANG,
+    LANG_COOKIE,
+    SUPPORTED_LANGS,
+    audit_detail_label,
+    audit_event_label,
+    comment_count_label,
+    normalize_lang,
+    severity_label,
+    status_label,
+    translate,
+)
 
 # Project root directory (`/app` in Docker) used to locate `init.sql` and `instance/`.
 ROOT = Path(__file__).resolve().parent
@@ -202,12 +216,34 @@ def csrf_token():
     return session['_csrf']
 
 
+def current_lang():
+    """Return the active UI language (`en` default, or `pl` from cookie)."""
+    lang = getattr(g, 'lang', None)
+    if lang in SUPPORTED_LANGS:
+        return lang
+    return normalize_lang(request.cookies.get(LANG_COOKIE, DEFAULT_LANG))
+
+
+def t(key, **kwargs):
+    """Translate a UI string key for the active request language."""
+    return translate(key, current_lang(), **kwargs)
+
+
+def safe_next_url(target):
+    """Validate a post-action redirect target to prevent open redirects."""
+    if target and target.startswith('/') and not target.startswith(('//', '/\\')):
+        parts = urlsplit(target)
+        if not parts.scheme and not parts.netloc:
+            return target
+    return url_for('index')
+
+
 def login_required(view):
     """Route decorator: redirects unauthenticated visitors to `/login`."""
     @functools.wraps(view)
     def wrapped(*args, **kwargs):
         if not g.user:
-            flash('Zaloguj się, aby wykonać tę czynność.', 'warning')
+            flash(t('flash.login_required'), 'warning')
             return redirect(url_for('login'))
         return view(*args, **kwargs)
     return wrapped
@@ -264,11 +300,11 @@ def report_values():
     title, description = request.form.get('title', '').strip(), request.form.get('description', '').strip()
     severity = request.form.get('severity', '')
     if not 3 <= len(title) <= 150:
-        return None, 'Tytuł musi mieć od 3 do 150 znaków.'
+        return None, t('flash.report_title_len')
     if not 10 <= len(description) <= 10000:
-        return None, 'Opis musi mieć od 10 do 10 000 znaków.'
+        return None, t('flash.report_desc_len')
     if severity not in SEVERITIES:
-        return None, 'Wybierz prawidłowy poziom zagrożenia.'
+        return None, t('flash.report_severity')
     return (title, description, severity), None
 
 
@@ -336,6 +372,7 @@ def create_app(test_config=None):
     def protect_request():
         """Runs automatically before EVERY route handler."""
         g.user = None
+        g.lang = normalize_lang(request.cookies.get(LANG_COOKIE, DEFAULT_LANG))
         # Static assets and ALB/Docker health checks don't need sessions or CSRF.
         if request.endpoint in ('static', 'health'):
             return
@@ -346,7 +383,7 @@ def create_app(test_config=None):
         if request.method == 'POST':
             token, expected = request.form.get('csrf_token', ''), session.get('_csrf', '')
             if not expected or not hmac.compare_digest(expected.encode(), token.encode()):
-                abort(400, description='Formularz wygasł lub brakuje tokenu CSRF. Odśwież stronę i spróbuj ponownie.')
+                abort(400, description=t('error.csrf'))
 
         # 2. Live Identity, Role & Server-Side Session Lookup:
         #    Never trust a `role` stored in a cookie. Both `user_id` and opaque
@@ -413,11 +450,22 @@ def create_app(test_config=None):
     @app.context_processor
     def context():
         """Inject common helpers/constants into every Jinja2 template automatically."""
-        return dict(csrf_token=csrf_token, severities=SEVERITIES, statuses=STATUSES, admin=is_admin(), demo=app.config['DEMO_MODE'])
+        lang = current_lang()
+        return dict(
+            csrf_token=csrf_token,
+            severities=SEVERITIES,
+            statuses=STATUSES,
+            admin=is_admin(),
+            demo=app.config['DEMO_MODE'],
+            lang=lang,
+            t=t,
+            comment_count_label=lambda count: comment_count_label(count, lang),
+            audit_detail_label=lambda event, detail: audit_detail_label(event, detail, lang),
+        )
 
     @app.template_filter('shortdate')
     def shortdate(value):
-        """Convert UTC database timestamps into Polish local time (`Europe/Warsaw`)."""
+        """Convert UTC database timestamps into local time (`Europe/Warsaw`)."""
         if not value:
             return '—'
         moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
@@ -425,9 +473,29 @@ def create_app(test_config=None):
             moment = moment.replace(tzinfo=timezone.utc)
         return moment.astimezone(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m-%d %H:%M')
 
-    # Map Polish severity/status labels to CSS class suffixes (e.g. 'Krytyczna' -> 'critical').
+    # Map canonical severity/status labels to CSS class suffixes and localized display labels.
     app.add_template_filter(lambda value: dict(zip(SEVERITIES, ('low', 'medium', 'high', 'critical'))).get(value, 'low'), 'severity_class')
     app.add_template_filter(lambda value: dict(zip(STATUSES, ('new', 'analysis', 'fixed'))).get(value, 'new'), 'status_class')
+    app.add_template_filter(lambda value: severity_label(value, current_lang()), 'severity_label')
+    app.add_template_filter(lambda value: status_label(value, current_lang()), 'status_label')
+    app.add_template_filter(lambda value: audit_event_label(value, current_lang()), 'audit_event_label')
+
+    @app.post('/language')
+    def set_language():
+        """Switch UI language (`en` or `pl`) using a hardened preference cookie."""
+        lang = request.form.get('lang', '')
+        if lang not in SUPPORTED_LANGS:
+            abort(400, description=t('error.invalid_lang'))
+        response = redirect(safe_next_url(request.form.get('next', '')))
+        response.set_cookie(
+            LANG_COOKIE,
+            lang,
+            max_age=60 * 60 * 24 * 365,
+            httponly=True,
+            samesite='Lax',
+            secure=app.config['SESSION_COOKIE_SECURE'],
+        )
+        return response
 
     # --------------------------------------------------------------------------
     # HEALTH CHECK ENDPOINT (AWS ALB + Docker Compose + CI/CD Smoke Test)
@@ -563,11 +631,11 @@ def create_app(test_config=None):
             password = request.form.get('password', '')
             error = None
             if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username):
-                error = 'Login: 3–50 znaków, litery bez polskich znaków, cyfry, kropka, myślnik lub podkreślenie.'
+                error = t('flash.reg_username')
             elif not 10 <= len(password) <= 128:
-                error = 'Hasło musi mieć od 10 do 128 znaków.'
+                error = t('flash.reg_password_len')
             elif password != request.form.get('confirm_password', ''):
-                error = 'Podane hasła nie są identyczne.'
+                error = t('flash.reg_password_match')
             if not error:
                 with database() as db:
                     # Mass-Assignment Defense: role is hardcoded to 'user' in SQL,
@@ -579,9 +647,9 @@ def create_app(test_config=None):
                         (username, generate_password_hash(password)),
                     )
                     if not cur.rowcount:
-                        error = 'Ten login jest już zajęty.'
+                        error = t('flash.reg_username_taken')
                 if not error:
-                    flash('Konto zostało utworzone. Możesz się zalogować.', 'success')
+                    flash(t('flash.reg_success'), 'success')
                     return redirect(url_for('login'))
             flash(error, 'danger')
             return render_template('auth.html', mode='register'), 400
@@ -624,7 +692,7 @@ def create_app(test_config=None):
                     if attempt and attempt['blocked_until'] > now:
                         # Audit brute-force lockouts so admins can spot targeted attacks.
                         audit(db, 'Blokada logowania', detail=f'IP: {ip}', actor=username or 'anonim')
-                        flash('Za dużo nieudanych prób. Spróbuj ponownie za 15 minut.', 'danger')
+                        flash(t('flash.login_locked'), 'danger')
                         response = app.make_response((render_template('auth.html', mode='login'), 429))
                         response.headers['Retry-After'] = str(attempt['blocked_until'] - now)
                         return response
@@ -645,7 +713,7 @@ def create_app(test_config=None):
                         db.execute('UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s', (now + 900, key, limit))
                     # Audit failed credential checks with source IP (never log passwords).
                     audit(db, 'Nieudane logowanie', detail=f'IP: {ip}', actor=username or 'anonim')
-                    flash('Błędny login lub hasło.', 'danger')
+                    flash(t('flash.login_invalid'), 'danger')
                     return render_template('auth.html', mode='login'), 401
 
                 # Successful login: clear the per-account+IP failure counter and
@@ -666,7 +734,7 @@ def create_app(test_config=None):
             session['sid'] = sid
             session.permanent = True
             csrf_token()
-            flash('Zalogowano pomyślnie.', 'success')
+            flash(t('flash.login_success'), 'success')
             return redirect(url_for('index'))
         return render_template('auth.html', mode='login')
 
@@ -683,7 +751,7 @@ def create_app(test_config=None):
                 if g.user:
                     audit(db, 'Wylogowano')
         session.clear()
-        flash('Wylogowano.', 'info')
+        flash(t('flash.logout_success'), 'info')
         return redirect(url_for('index'))
 
     @app.get('/sessions')
@@ -727,7 +795,7 @@ def create_app(test_config=None):
                 abort(403)
             db.execute('UPDATE user_sessions SET revoked=TRUE WHERE id=%s', (sid,))
             audit(db, 'Unieważniono sesję', detail=f"IP: {row['ip']}")
-        flash('Sesja została zakończona.', 'info')
+        flash(t('flash.session_revoked'), 'info')
         return redirect(url_for('active_sessions'))
     
     # ==========================================================================
@@ -750,7 +818,7 @@ def create_app(test_config=None):
                     (g.user['username'], *values, is_admin()),
                 )
                 audit(db, 'Dodano zgłoszenie', report['id'])
-            flash('Zgłoszenie opublikowano.' if is_admin() else 'Zgłoszenie zapisano. Czeka na akceptację administratora.', 'success')
+            flash(t('flash.report_published') if is_admin() else t('flash.report_saved_pending'), 'success')
             return redirect(url_for('report_detail', report_id=report['id']))
         return render_template('add_report.html', report=None)
 
@@ -787,7 +855,7 @@ def create_app(test_config=None):
                     (*values, approved, status, report_id),
                 )
                 audit(db, 'Edytowano zgłoszenie', report_id)
-                flash('Zmiany zapisano.' if is_admin() else 'Zmiany zapisano. Zgłoszenie ponownie czeka na akceptację.', 'success')
+                flash(t('flash.report_updated') if is_admin() else t('flash.report_updated_pending'), 'success')
                 return redirect(url_for('report_detail', report_id=report_id))
         return render_template('add_report.html', report=report)
 
@@ -799,7 +867,7 @@ def create_app(test_config=None):
             visible_report(db, report_id)
             db.execute('UPDATE reports SET approved=TRUE,updated_at=CURRENT_TIMESTAMP WHERE id=%s', (report_id,))
             audit(db, 'Zaakceptowano zgłoszenie', report_id)
-        flash('Zgłoszenie zaakceptowano i opublikowano.', 'success')
+        flash(t('flash.report_approved'), 'success')
         return redirect(url_for('report_detail', report_id=report_id))
 
     @app.post('/reports/<int:report_id>/status')
@@ -808,12 +876,12 @@ def create_app(test_config=None):
         """Update a report's workflow status and record the transition in audit logs."""
         status = request.form.get('status', '')
         if status not in STATUSES:
-            abort(400, description='Nieprawidłowy status.')
+            abort(400, description=t('error.invalid_status'))
         with database() as db:
             report = visible_report(db, report_id)
             db.execute('UPDATE reports SET status=%s,updated_at=CURRENT_TIMESTAMP WHERE id=%s', (status, report_id))
             audit(db, 'Zmieniono status', report_id, f"{report['status']} → {status}")
-        flash('Status zaktualizowano.', 'success')
+        flash(t('flash.status_updated'), 'success')
         return redirect(url_for('report_detail', report_id=report_id))
 
     @app.post('/delete/<int:report_id>')
@@ -825,7 +893,7 @@ def create_app(test_config=None):
             # Log audit event BEFORE deleting so the report title is preserved.
             audit(db, 'Usunięto zgłoszenie', report_id, report['title'])
             db.execute('DELETE FROM reports WHERE id=%s', (report_id,))
-        flash('Zgłoszenie usunięto wraz z komentarzami.', 'info')
+        flash(t('flash.report_deleted'), 'info')
         return redirect(url_for('admin_panel'))
 
     # ==========================================================================
@@ -840,12 +908,12 @@ def create_app(test_config=None):
         with database() as db:
             report = visible_report(db, report_id)
             if not report['approved']:
-                abort(403, description='Komentowanie jest dostępne po akceptacji zgłoszenia.')
+                abort(403, description=t('error.comment_unapproved'))
             if not 1 <= len(content) <= 2000:
-                abort(400, description='Komentarz musi mieć od 1 do 2000 znaków.')
+                abort(400, description=t('error.comment_length'))
             db.execute('INSERT INTO comments (report_id,author,content) VALUES (%s,%s,%s)', (report_id, g.user['username'], content))
             audit(db, 'Dodano komentarz', report_id)
-        flash('Komentarz dodano.', 'success')
+        flash(t('flash.comment_added'), 'success')
         return redirect(url_for('report_detail', report_id=report_id) + '#comments')
 
     @app.post('/comments/<int:comment_id>/delete')
@@ -861,7 +929,7 @@ def create_app(test_config=None):
                 abort(403)
             db.execute('DELETE FROM comments WHERE id=%s', (comment_id,))
             audit(db, 'Usunięto komentarz', comment['report_id'])
-        flash('Komentarz usunięto.', 'info')
+        flash(t('flash.comment_deleted'), 'info')
         return redirect(url_for('report_detail', report_id=comment['report_id']) + '#comments')
 
     # ==========================================================================
@@ -870,19 +938,19 @@ def create_app(test_config=None):
 
     @app.errorhandler(HTTPException)
     def http_error(error):
-        """Render friendly Polish error pages instead of default Werkzeug HTML."""
+        """Render friendly localized error pages instead of default Werkzeug HTML."""
         messages = {
-            403: 'Nie masz uprawnień do tej operacji.',
-            404: 'Nie znaleziono zgłoszenia lub strony.',
-            405: 'Ta operacja wymaga formularza POST.',
-            413: 'Przesłany formularz jest zbyt duży.',
+            403: t('error.403'),
+            404: t('error.404'),
+            405: t('error.405'),
+            413: t('error.413'),
         }
         return render_template('error.html', code=error.code, message=messages.get(error.code, error.description)), error.code
 
     @app.errorhandler(500)
     def internal_error(error):
         """Never leak Python stack traces or SQL errors to end users."""
-        return render_template('error.html', code=500, message='Wystąpił błąd serwera. Spróbuj ponownie później.'), 500
+        return render_template('error.html', code=500, message=t('error.500')), 500
 
     # Manual operational CLI commands (e.g. `flask create-admin jan` when DEMO_MODE=0).
     @app.cli.command('init-db')
