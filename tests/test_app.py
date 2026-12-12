@@ -101,7 +101,7 @@ def test_public_and_hidden_reports(client):
     assert client.get('/').status_code == 200
     assert client.get('/reports/1').status_code == 200
     assert client.get('/reports/4').status_code == 404
-    assert 'Zbyt szczegółowy' not in client.get('/').text
+    assert 'CVE-2026-35189' not in client.get('/').text
 
 
 def test_registration_hash_and_fixed_user_role(app, client):
@@ -255,7 +255,7 @@ def test_admin_approval_status_edit_and_audit(app, client):
     """Admin can approve pending reports, transition valid statuses, reject invalid ones, edit, and view audit logs."""
     login(client, 'admin', 'CyberDeskAdmin!2026')
     assert client.get('/admin').status_code == 200
-    assert 'Zbyt szczegółowy' in client.get('/admin').text
+    assert 'CVE-2026-35189' in client.get('/admin').text
     assert post(client, '/approve/4').status_code == 302
     for status in ['W trakcie analizy', 'Naprawione']:
         assert post(client, '/reports/4/status', {'status': status}).status_code == 302
@@ -321,17 +321,11 @@ def test_stored_xss_in_title_and_description(app, client):
 
 def test_filters_and_pagination(app, client):
     """Severity, status, SQLi-safe search (`q`), and pagination (including invalid `?page=abc`) work cleanly."""
-    assert 'Nieprawidłowa kontrola' in client.get('/?severity=Krytyczna').text
-    assert 'Brak ograniczenia' not in client.get('/?severity=Krytyczna').text
-    assert 'Brak nagłówka' in client.get('/?status=Naprawione').text
-    assert 'Brak ograniczenia' in client.get('/?q=logowania').text
+    assert 'CVE-2026-142748' in client.get('/?severity=Krytyczna').text
+    assert 'CVE-2026-105519' not in client.get('/?severity=Krytyczna').text
+    assert 'CVE-2026-42772' in client.get('/?status=Naprawione').text
+    assert 'CVE-2026-105519' in client.get('/?q=Forms').text
     assert client.get('/?q=%27%20OR%201=1--').status_code == 200
-    with app.app_context(), database() as db:
-        for n in range(12):
-            db.execute(
-                "INSERT INTO reports (author,title,description,severity,approved) VALUES ('admin',%s,'Opis testowy','Niska',TRUE)",
-                (f'Pagination {n}',),
-            )
     assert 'page 1 of 2' in client.get('/').text
     assert 'page 2 of 2' in client.get('/?page=2').text
     assert client.get('/?page=abc').status_code == 200
@@ -366,15 +360,19 @@ def test_headers_error_pages_and_post_csrf(app, client):
         assert client.post(path, data={}).status_code == 400
 
 
-def test_idempotent_database_init(app):
-    """Calling `init_db()` and `seed_demo()` multiple times never duplicates users or sample reports."""
+def test_idempotent_database_init(app, client):
+    """Calling `init_db()` and `seed_demo()` multiple times never duplicates users or sample reports,
+    and extra demo author accounts cannot be logged into."""
     with app.app_context():
         init_db()
         init_db()
         seed_demo()
         with database() as db:
-            assert db.one('SELECT COUNT(*) AS n FROM users')['n'] == 2
-            assert db.one('SELECT COUNT(*) AS n FROM reports')['n'] == 4
+            assert db.one('SELECT COUNT(*) AS n FROM users')['n'] == 7
+            assert db.one('SELECT COUNT(*) AS n FROM reports')['n'] == 20
+    # Extra demo author accounts are non-loginable (random unrecoverable hash).
+    assert login(client, 'elena.kovacs', 'CyberDeskUser!2026').status_code == 401
+    assert login(client, 'marcus.chen', '').status_code == 401
 
 
 def test_session_monitoring_revocation_and_anomaly(app, client):
