@@ -953,7 +953,48 @@ def create_app(test_config=None):
                     'WHERE s.user_id=%s AND s.revoked=FALSE ORDER BY s.last_seen DESC',
                     (g.user['id'],),
                 )
-        return render_template('sessions.html', sessions=rows, current_sid=session.get('sid'))
+        current_sid = session.get('sid')
+        has_other_sessions = any(r['id'] != current_sid for r in rows)
+        return render_template(
+            'sessions.html',
+            sessions=rows,
+            current_sid=current_sid,
+            has_other_sessions=has_other_sessions,
+        )
+
+    @app.post('/sessions/revoke-all')
+    @login_required
+    def revoke_all_sessions():
+        """Immediately revoke all other active sessions server-side (bulk kill-switch).
+
+        Authorization & Scope (matches `/sessions`):
+        - Admins revoke all other active sessions across all users.
+        - Regular users revoke only their own other active sessions.
+        The caller's current session always remains signed in. Protected by CSRF
+        token validation in `protect_request()`.
+        """
+        current_sid = session.get('sid')
+        with database() as db:
+            if is_admin():
+                cur = db.execute(
+                    'UPDATE user_sessions SET revoked=TRUE WHERE revoked=FALSE AND id<>%s',
+                    (current_sid,),
+                )
+                scope = 'all users'
+            else:
+                cur = db.execute(
+                    'UPDATE user_sessions SET revoked=TRUE WHERE user_id=%s AND revoked=FALSE AND id<>%s',
+                    (g.user['id'], current_sid),
+                )
+                scope = 'own account'
+            revoked_count = cur.rowcount or 0
+            if revoked_count:
+                audit(db, 'Unieważniono wszystkie sesje', detail=f'{revoked_count} ({scope})')
+        if revoked_count:
+            flash(t('flash.sessions_revoked_all', count=revoked_count), 'info')
+        else:
+            flash(t('flash.sessions_revoked_none'), 'info')
+        return redirect(url_for('active_sessions'))
 
     @app.post('/sessions/<sid>/revoke')
     @login_required

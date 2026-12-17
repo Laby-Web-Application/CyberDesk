@@ -437,3 +437,61 @@ def test_language_toggle_security_csrf_validation_and_open_redirect(client):
         res = post(client, '/language', {'lang': 'pl', 'next': evil_next})
         assert res.status_code == 302
         assert res.headers['Location'] == '/'
+
+
+def test_revoke_all_other_sessions_user_scope(app, client):
+    """Regular user bulk kill-switch revokes only their own other sessions and keeps current session."""
+    # Unauthenticated request is redirected to login; missing CSRF is rejected with 400.
+    assert client.post('/sessions/revoke-all').status_code == 400
+    assert post(client, '/sessions/revoke-all').status_code == 302
+
+    # Sign in the same regular user on two browsers, plus an admin on a third browser.
+    assert login(client).status_code == 302
+    user_second = app.test_client()
+    assert login(user_second).status_code == 302
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    # Active button is rendered on /sessions when another session exists.
+    sessions_html = client.get('/sessions').text
+    assert 'Terminate all other sessions' in sessions_html
+    assert 'disabled title="No other active sessions to terminate"' not in sessions_html
+
+    # Regular user revokes all their other sessions.
+    res = post(client, '/sessions/revoke-all')
+    assert res.status_code == 302
+    assert res.headers['Location'].endswith('/sessions')
+
+    # Current session stays signed in (now with button disabled), second user session is revoked,
+    # and the admin's session is unaffected.
+    after_html = client.get('/sessions').text
+    assert 'Terminated 1 other active session(s).' in after_html
+    assert 'disabled title="No other active sessions to terminate"' in after_html
+    assert user_second.get('/my-reports').status_code == 302
+    assert admin_client.get('/sessions').status_code == 200
+
+    # Calling revoke-all when no other sessions remain succeeds gracefully.
+    assert post(client, '/sessions/revoke-all').status_code == 302
+    assert 'No other active sessions to terminate.' in client.get('/sessions').text
+
+
+def test_revoke_all_other_sessions_admin_scope(app, client):
+    """Admin bulk kill-switch revokes all other users' and own other sessions while keeping current session."""
+    assert login(client).status_code == 302
+    admin_primary = app.test_client()
+    assert login(admin_primary, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    admin_secondary = app.test_client()
+    assert login(admin_secondary, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    res = post(admin_primary, '/sessions/revoke-all')
+    assert res.status_code == 302
+
+    # Both the regular user and admin's secondary session are immediately revoked.
+    assert client.get('/my-reports').status_code == 302
+    assert admin_secondary.get('/my-reports').status_code == 302
+
+    # Admin's current session stays active and the bulk revocation is logged in the audit trail.
+    audit_page = admin_primary.get('/admin/audit')
+    assert audit_page.status_code == 200
+    assert 'All other sessions revoked' in audit_page.text
+    assert '2 (all users)' in audit_page.text
