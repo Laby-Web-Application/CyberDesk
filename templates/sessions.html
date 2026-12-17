@@ -4,8 +4,9 @@
 
    Rendered by: `active_sessions()` in app.py (`/sessions`, `@login_required`)
    Receives:
-     - `sessions`    : Active (non-revoked) rows from `user_sessions`
-     - `current_sid` : The viewer's own session ID (highlighted as "Current session")
+     - `sessions`           : Active (non-revoked) rows from `user_sessions`
+     - `current_sid`        : The viewer's own session ID (highlighted as "Current session")
+     - `has_other_sessions` : True if at least one active session other than `current_sid` exists
 
    Security Guarantees:
      - Scope Isolation: Regular users only receive their own sessions from app.py;
@@ -28,6 +29,15 @@
       <h1>{{ t('sessions.heading_admin') if admin else t('sessions.heading_user') }}</h1>
       <p>{{ t('sessions.subheading') }}</p>
     </div>
+    <form method="post"
+          action="{{ url_for('revoke_all_sessions') }}"
+          data-confirm="{{ t('sessions.revoke_all_confirm_admin') if admin else t('sessions.revoke_all_confirm_user') }}">
+      {{ csrf() }}
+      <button class="button button-danger-light"
+              {% if not has_other_sessions %}disabled title="{{ t('sessions.revoke_all_none_title') }}"{% endif %}>
+        {{ icon('logout') }} {{ t('sessions.revoke_all_btn') }}
+      </button>
+    </form>
   </div>
 
   <section class="panel">

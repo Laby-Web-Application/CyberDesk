@@ -55,6 +55,7 @@ AUDIT_EVENT_LABELS = {
         'Nieudane logowanie': 'Failed sign-in',
         'Blokada logowania': 'Sign-in lockout',
         'Unieważniono sesję': 'Session revoked',
+        'Unieważniono wszystkie sesje': 'All other sessions revoked',
         'Zmiana IP/UA w sesji': 'Session IP/UA changed',
     },
     'pl': {
@@ -70,6 +71,7 @@ AUDIT_EVENT_LABELS = {
         'Nieudane logowanie': 'Nieudane logowanie',
         'Blokada logowania': 'Blokada logowania',
         'Unieważniono sesję': 'Unieważniono sesję',
+        'Unieważniono wszystkie sesje': 'Unieważniono wszystkie sesje',
         'Zmiana IP/UA w sesji': 'Zmiana IP/UA w sesji',
     },
 }
@@ -287,6 +289,10 @@ TRANSLATIONS = {
         'sessions.current_badge': 'Current session',
         'sessions.revoke_confirm': 'Terminate this session?',
         'sessions.revoke_btn': 'Terminate',
+        'sessions.revoke_all_btn': 'Terminate all other sessions',
+        'sessions.revoke_all_confirm_user': 'Terminate all your other active sessions? Your current session will remain signed in.',
+        'sessions.revoke_all_confirm_admin': 'Terminate all other active sessions across all users? Your current session will remain signed in.',
+        'sessions.revoke_all_none_title': 'No other active sessions to terminate',
         'sessions.empty_title': 'No active sessions',
 
         # Audit log (audit.html)
@@ -333,6 +339,8 @@ TRANSLATIONS = {
         'flash.login_success': 'Signed in successfully.',
         'flash.logout_success': 'Signed out.',
         'flash.session_revoked': 'Session has been terminated.',
+        'flash.sessions_revoked_all': 'Terminated {count} other active session(s).',
+        'flash.sessions_revoked_none': 'No other active sessions to terminate.',
         'flash.report_published': 'Report published.',
         'flash.report_saved_pending': 'Report saved. It is awaiting administrator approval.',
         'flash.report_updated': 'Changes saved.',
@@ -555,6 +563,10 @@ TRANSLATIONS = {
         'sessions.current_badge': 'Bieżąca sesja',
         'sessions.revoke_confirm': 'Zakończyć tę sesję?',
         'sessions.revoke_btn': 'Zakończ',
+        'sessions.revoke_all_btn': 'Zakończ wszystkie inne sesje',
+        'sessions.revoke_all_confirm_user': 'Zakończyć wszystkie Twoje pozostałe aktywne sesje? Bieżąca sesja pozostanie zalogowana.',
+        'sessions.revoke_all_confirm_admin': 'Zakończyć wszystkie pozostałe aktywne sesje wszystkich użytkowników? Bieżąca sesja pozostanie zalogowana.',
+        'sessions.revoke_all_none_title': 'Brak innych aktywnych sesji do zakończenia',
         'sessions.empty_title': 'Brak aktywnych sesji',
 
         # Audit log (audit.html)
@@ -601,6 +613,8 @@ TRANSLATIONS = {
         'flash.login_success': 'Zalogowano pomyślnie.',
         'flash.logout_success': 'Wylogowano.',
         'flash.session_revoked': 'Sesja została zakończona.',
+        'flash.sessions_revoked_all': 'Zakończono inne aktywne sesje ({count}).',
+        'flash.sessions_revoked_none': 'Brak innych aktywnych sesji do zakończenia.',
         'flash.report_published': 'Zgłoszenie opublikowano.',
         'flash.report_saved_pending': 'Zgłoszenie zapisano. Czeka na akceptację administratora.',
         'flash.report_updated': 'Zmiany zapisano.',

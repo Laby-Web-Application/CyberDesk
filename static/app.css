@@ -15,3 +15,4 @@
 .lang-switch button:hover{color:var(--ink)}
 .lang-switch button.active{background:#fff;color:var(--blue);box-shadow:0 1px 2px #10274914}
 @media(max-width:640px){.lang-switch{margin-right:2px}.lang-switch button{font-size:9px;padding:2px 6px}}
+.button:disabled{opacity:.55;cursor:not-allowed}
