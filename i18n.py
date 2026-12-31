@@ -59,6 +59,8 @@ AUDIT_EVENT_LABELS = {
         'Unieważniono wszystkie sesje': 'All other sessions revoked',
         'Zmiana IP/UA w sesji': 'Session IP/UA changed',
         'Zmieniono hasło': 'Password changed',
+        'Utworzono konto': 'Account created',
+        'Odmowa dostępu': 'Access denied',
     },
     'pl': {
         'Dodano zgłoszenie': 'Dodano zgłoszenie',
@@ -77,6 +79,8 @@ AUDIT_EVENT_LABELS = {
         'Unieważniono wszystkie sesje': 'Unieważniono wszystkie sesje',
         'Zmiana IP/UA w sesji': 'Zmiana IP/UA w sesji',
         'Zmieniono hasło': 'Zmieniono hasło',
+        'Utworzono konto': 'Utworzono konto',
+        'Odmowa dostępu': 'Odmowa dostępu',
     },
 }
 

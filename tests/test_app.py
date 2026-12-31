@@ -653,3 +653,65 @@ def test_registration_rate_limit(app, client):
     with app.app_context(), database() as db:
         db.execute('UPDATE login_attempts SET blocked_until=0,last_attempt=0')
     assert register(client, 'newuser', 'LongPassword!2026').status_code == 302
+
+
+def test_audit_registration_and_forbidden_access(app, client):
+    """Account creation and HTTP 403 authorization failures are recorded in `audit_events`."""
+    assert register(client, 'audituser', 'LongPassword!2026').status_code == 302
+    assert login(client, 'audituser', 'LongPassword!2026').status_code == 302
+    assert client.get('/admin').status_code == 403
+
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    audit_text = admin_client.get('/admin/audit').text
+    assert 'Account created' in audit_text
+    assert 'Access denied' in audit_text
+    assert 'GET /admin' in audit_text
+
+
+def test_revoke_session_idor_404_and_self_revoke(app, client):
+    """Revoking another user's session returns 404 (not 403), and revoking one's own session redirects cleanly to /login."""
+    assert login(client).status_code == 302
+    with client.session_transaction() as sess:
+        user_sid = sess['sid']
+
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    with admin_client.session_transaction() as sess:
+        admin_sid = sess['sid']
+
+    # Non-admin probing admin's session ID receives 404, leaving admin signed in.
+    assert post(client, f'/sessions/{admin_sid}/revoke').status_code == 404
+    assert admin_client.get('/admin').status_code == 200
+
+    # Revoking own current session clears cookie and redirects directly to /login.
+    res = post(client, f'/sessions/{user_sid}/revoke')
+    assert res.status_code == 302
+    assert res.headers['Location'].endswith('/login')
+    with client.session_transaction() as sess:
+        assert 'user_id' not in sess and 'sid' not in sess
+
+
+def test_search_like_wildcards_escaped(client):
+    """Literal `%` and `_` in search queries are escaped instead of acting as SQL LIKE wildcards."""
+    res_pct = client.get('/?q=%25')
+    assert res_pct.status_code == 200
+    assert 'Total reports: 0' in res_pct.text
+    assert 'CVE-2026-142748' not in res_pct.text
+
+
+def test_per_request_db_connection_reuse(app, client, monkeypatch):
+    """An authenticated request opens only one DB connection (shared between `protect_request` and the route)."""
+    assert login(client).status_code == 302
+
+    import app as app_module
+    original_open = app_module._open_db_connection
+    calls = []
+
+    def counting_open(local):
+        calls.append(local)
+        return original_open(local)
+
+    monkeypatch.setattr(app_module, '_open_db_connection', counting_open)
+    assert client.get('/my-reports').status_code == 200
+    assert len(calls) == 1
