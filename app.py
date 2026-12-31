@@ -626,11 +626,16 @@ def create_app(test_config=None):
                 )
                 if row:
                     g.user = {'id': row['id'], 'username': row['username'], 'role': row['role']}
-                    # Anomaly detection: log IP or User-Agent shifts to `audit_events`
+                    # Anomaly detection: log IP and/or User-Agent shifts to `audit_events`
                     # (possible cookie theft) without hard-blocking legitimate mobile
                     # network switches.
-                    if row['ip'] != ip or row['user_agent'] != ua:
-                        audit(db, 'Zmiana IP/UA w sesji', detail=f"{row['ip']} -> {ip}")
+                    changes = []
+                    if row['ip'] != ip:
+                        changes.append(f"IP: {row['ip']} -> {ip}")
+                    if row['user_agent'] != ua:
+                        changes.append(f"UA: {row['user_agent'][:80]} -> {ua[:80]}")
+                    if changes:
+                        audit(db, 'Zmiana IP/UA w sesji', detail=' | '.join(changes))
                     db.execute(
                         'UPDATE user_sessions SET last_seen=CURRENT_TIMESTAMP, ip=%s, user_agent=%s WHERE id=%s',
                         (ip, ua, session['sid']),
