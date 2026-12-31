@@ -710,11 +710,19 @@ def create_app(test_config=None):
     def context():
         """Inject common helpers/constants into every Jinja2 template automatically."""
         lang = current_lang()
+        pending = None
+        if is_admin():
+            try:
+                with database() as db:
+                    pending = db.one('SELECT COUNT(*) AS n FROM reports WHERE approved=FALSE')['n']
+            except (psycopg2.Error, sqlite3.Error):
+                pending = None
         return dict(
             csrf_token=csrf_token,
             severities=SEVERITIES,
             statuses=STATUSES,
             admin=is_admin(),
+            pending=pending,
             demo=app.config['DEMO_MODE'],
             lang=lang,
             t=t,
@@ -842,8 +850,6 @@ def create_app(test_config=None):
                 "COALESCE(SUM(CASE WHEN severity = 'Krytyczna' AND status <> 'Naprawione' THEN 1 ELSE 0 END),0) AS critical "
                 "FROM reports WHERE approved=TRUE"
             )
-            # Pending badge counter shown in the sidebar for admins only.
-            pending = db.one('SELECT COUNT(*) AS n FROM reports WHERE approved=FALSE')['n'] if is_admin() else None
 
         def page_url(n):
             """Preserve active search/filter query params when clicking Next/Prev."""
@@ -851,7 +857,7 @@ def create_app(test_config=None):
             args['page'] = n
             return url_for(request.endpoint, **args)
 
-        return render_template('index.html', scope=scope, reports=reports, stats=stats, pending=pending, total=total, page=page, pages=pages, page_url=page_url)
+        return render_template('index.html', scope=scope, reports=reports, stats=stats, total=total, page=page, pages=pages, page_url=page_url)
 
     @app.get('/')
     def index():
