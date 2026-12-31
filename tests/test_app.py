@@ -630,3 +630,21 @@ def test_change_password_validation_session_invalidation_and_audit(app, client):
 
     # Audit log records the password change.
     assert 'Password changed' in admin_client.get('/admin/audit').text
+
+
+def test_registration_rate_limit(app, client):
+    """10 registration attempts per IP trigger HTTP 429 with `Retry-After` and an audit event; clearing restores registration."""
+    for _ in range(10):
+        assert register(client, 'aa', 'short').status_code == 400
+
+    # 11th attempt (even with valid credentials) is locked out before creating the account.
+    locked = register(client, 'newuser', 'LongPassword!2026')
+    assert locked.status_code == 429 and int(locked.headers['Retry-After']) > 0
+    with app.app_context(), database() as db:
+        assert db.one('SELECT id FROM users WHERE username=%s', ('newuser',)) is None
+        assert db.one("SELECT COUNT(*) AS n FROM audit_events WHERE event='Blokada rejestracji'")['n'] == 1
+
+    # Clearing the rate-limit window restores registration.
+    with app.app_context(), database() as db:
+        db.execute('UPDATE login_attempts SET blocked_until=0,last_attempt=0')
+    assert register(client, 'newuser', 'LongPassword!2026').status_code == 302

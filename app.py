@@ -845,23 +845,57 @@ def create_app(test_config=None):
     # 6. AUTHENTICATION (REGISTER, LOGIN WITH RATE LIMITING, LOGOUT)
     # ==========================================================================
 
+    def record_rate_limit(db, key, now, limit, window=900):
+        """Increment a rate-limit bucket in `login_attempts` and lock it when `limit` is reached."""
+        db.execute(
+            'INSERT INTO login_attempts (key,attempts,last_attempt,blocked_until) VALUES (%s,1,%s,0) '
+            'ON CONFLICT (key) DO UPDATE SET '
+            'attempts=CASE WHEN login_attempts.last_attempt < %s THEN 1 ELSE login_attempts.attempts+1 END, '
+            'last_attempt=%s',
+            (key, now, now - window, now),
+        )
+        db.execute(
+            'UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s',
+            (now + window, key, limit),
+        )
+
     @app.route('/register', methods=['GET', 'POST'])
     def register():
-        """Create a new standard (user) account with server-side validation."""
+        """Create a new standard (user) account with server-side validation and IP rate limiting."""
         if g.user:
             return redirect(url_for('index'))
         if request.method == 'POST':
             username = request.form.get('username', '').strip().lower()
             password = request.form.get('password', '')
-            error = None
-            if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username):
-                error = t('flash.reg_username')
-            elif (pw_error := password_error(password)):
-                error = pw_error
-            elif password != request.form.get('confirm_password', ''):
-                error = t('flash.reg_password_match')
-            if not error:
-                with database() as db:
+            now = int(time.time())
+            ip = request.remote_addr or 'unknown'
+            reg_key = hashlib.sha256(f'register:{ip}'.encode()).hexdigest()
+
+            with database() as db:
+                if secrets.randbelow(20) == 0:
+                    db.execute('DELETE FROM login_attempts WHERE last_attempt < %s AND blocked_until < %s', (now - 900, now))
+                    prune_stale_sessions(db)
+
+                attempt = db.one('SELECT * FROM login_attempts WHERE key=%s', (reg_key,))
+                if attempt and attempt['blocked_until'] > now:
+                    audit(db, 'Blokada rejestracji', detail=f'IP: {ip}', actor=username[:50] or 'anonim')
+                    flash(t('flash.reg_locked'), 'danger')
+                    response = app.make_response((render_template('auth.html', mode='register'), 429))
+                    response.headers['Retry-After'] = str(attempt['blocked_until'] - now)
+                    return response
+
+                # Count every registration attempt (valid or invalid) against the per-IP bucket
+                # to deter account spam, username enumeration, and scrypt CPU exhaustion.
+                record_rate_limit(db, reg_key, now, limit=10)
+
+                error = None
+                if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username):
+                    error = t('flash.reg_username')
+                elif (pw_error := password_error(password)):
+                    error = pw_error
+                elif password != request.form.get('confirm_password', ''):
+                    error = t('flash.reg_password_match')
+                if not error:
                     # Mass-Assignment Defense: role is hardcoded to 'user' in SQL,
                     # ignoring any `role=admin` field an attacker might inject in POST data.
                     # ON CONFLICT DO NOTHING works with `users_username_lower` to block
@@ -928,15 +962,7 @@ def create_app(test_config=None):
                 valid = len(password) <= 128 and check_password_hash(user['password'] if user else dummy_hash, password)
                 if not user or not valid:
                     for key, limit in buckets:
-                        # Increment counter (or reset to 1 if the previous attempt was >15 min ago).
-                        db.execute(
-                            'INSERT INTO login_attempts (key,attempts,last_attempt,blocked_until) VALUES (%s,1,%s,0) '
-                            'ON CONFLICT (key) DO UPDATE SET '
-                            'attempts=CASE WHEN login_attempts.last_attempt < %s THEN 1 ELSE login_attempts.attempts+1 END, '
-                            'last_attempt=%s',
-                            (key, now, now - 900, now),
-                        )
-                        db.execute('UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s', (now + 900, key, limit))
+                        record_rate_limit(db, key, now, limit)
                     # Audit failed credential checks with source IP (never log passwords).
                     audit(db, 'Nieudane logowanie', detail=f'IP: {ip}', actor=username or 'anonim')
                     flash(t('flash.login_invalid'), 'danger')
