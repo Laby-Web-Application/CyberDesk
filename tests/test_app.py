@@ -776,3 +776,28 @@ def test_login_next_redirect_and_open_redirect_defense(app, client):
         res_evil = post(fresh, '/login', {'username': 'user', 'password': 'CyberDeskUser!2026', 'next': evil})
         assert res_evil.status_code == 302
         assert res_evil.headers['Location'] == '/'
+
+
+def test_author_can_withdraw_own_pending_report_only(app, client):
+    """Authors can delete their own pending reports, cannot delete published ones (403), and others get 404."""
+    # Another regular user (`alice`) gets 404 when trying to delete `user`'s pending report (#4).
+    assert register(client, 'alice', 'LongPassword!2026').status_code == 302
+    assert login(client, 'alice', 'LongPassword!2026').status_code == 302
+    assert post(client, '/delete/4').status_code == 404
+
+    # `user` sees Withdraw draft on pending #4, NOT on already-approved #2.
+    user_client = app.test_client()
+    assert login(user_client).status_code == 302
+    assert 'Withdraw draft' in user_client.get('/reports/4').text
+    assert 'Withdraw draft' not in user_client.get('/reports/2').text
+
+    # `user` cannot delete their own already-approved report (#2) -> 403.
+    assert post(user_client, '/delete/2').status_code == 403
+
+    # `user` can withdraw their own pending report (#4) -> 302 to /my-reports + audit trail.
+    res = post(user_client, '/delete/4')
+    assert res.status_code == 302
+    assert res.headers['Location'].endswith('/my-reports')
+    with app.app_context(), database() as db:
+        assert db.one('SELECT id FROM reports WHERE id=4') is None
+        assert db.one("SELECT COUNT(*) AS n FROM audit_events WHERE actor='user' AND event='Usunięto zgłoszenie' AND report_id=4")['n'] == 1

@@ -1267,7 +1267,8 @@ def create_app(test_config=None):
             report = visible_report(db, report_id)
             comments = db.all('SELECT * FROM comments WHERE report_id=%s ORDER BY created_at,id', (report_id,))
         can_edit = bool(g.user and (is_admin() or g.user['username'] == report['author']))
-        return render_template('report.html', report=report, comments=comments, can_edit=can_edit)
+        can_withdraw = bool(g.user and not is_admin() and report['author'] == g.user['username'] and not report['approved'])
+        return render_template('report.html', report=report, comments=comments, can_edit=can_edit, can_withdraw=can_withdraw)
 
     @app.route('/reports/<int:report_id>/edit', methods=['GET', 'POST'])
     @login_required
@@ -1323,16 +1324,18 @@ def create_app(test_config=None):
         return redirect(url_for('report_detail', report_id=report_id))
 
     @app.post('/delete/<int:report_id>')
-    @admin_required
+    @login_required
     def delete_report(report_id):
-        """Delete a report (database ON DELETE CASCADE removes its comments too)."""
+        """Delete a report (admins can delete any report; authors can withdraw own pending drafts)."""
         with database() as db:
             report = visible_report(db, report_id)
+            if not is_admin() and not (report['author'] == g.user['username'] and not report['approved']):
+                abort(403)
             # Log audit event BEFORE deleting so the report title is preserved.
             audit(db, 'Usunięto zgłoszenie', report_id, report['title'])
             db.execute('DELETE FROM reports WHERE id=%s', (report_id,))
-        flash(t('flash.report_deleted'), 'info')
-        return redirect(url_for('admin_panel'))
+        flash(t('flash.report_deleted') if is_admin() else t('flash.report_withdrawn'), 'info')
+        return redirect(url_for('admin_panel') if is_admin() else url_for('my_reports'))
 
     # ==========================================================================
     # 8. COMMENTS
