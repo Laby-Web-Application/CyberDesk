@@ -25,7 +25,7 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -33,12 +33,13 @@ from zoneinfo import ZoneInfo
 import click
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from flask import Flask, abort, current_app, flash, g, redirect, render_template, request, session, url_for
+from flask import Flask, abort, current_app, flash, g, has_request_context, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from i18n import (
+    AUDIT_EVENTS,
     DEFAULT_LANG,
     LANG_COOKIE,
     SUPPORTED_LANGS,
@@ -101,48 +102,68 @@ class Database:
         return [dict(row) for row in self.execute(sql, params).fetchall()]
 
 
-@contextmanager
-def database():
-    """Context manager (`with database() as db:`) managing connection lifecycle.
-
-    Guarantees:
-      - Automatically opens either SQLite (tests/preview) or PostgreSQL (prod).
-      - Commits the transaction if the `with` block finishes without error.
-      - Rolls back the transaction if any Python exception is raised.
-      - Always closes the underlying socket/file handle in `finally`.
-    """
-    local = current_app.config['DB_ENGINE'] == 'sqlite'
+def _open_db_connection(local):
+    """Open a fresh SQLite or PostgreSQL DB-API connection."""
     if local:
         # Local Dev / CI Tests (SQLite)
         conn = sqlite3.connect(current_app.config['SQLITE_PATH'], timeout=15)
         conn.row_factory = sqlite3.Row  # Allows accessing columns by name (row['id'])
         # SQLite disables foreign keys by default; turn them ON so ON DELETE CASCADE works.
         conn.execute('PRAGMA foreign_keys = ON')
-    else:
-        # Production (AWS RDS & Legacy Docker Compose PostgreSQL)
-        # - RealDictCursor returns rows as dicts matching sqlite3.Row behavior.
-        # - timezone=UTC ensures timestamps are stored consistently regardless of server locale.
-        # Enforce TLS on AWS RDS (`DB_SSLMODE=require`), while defaulting to
-        # `prefer` so local Docker Compose works without custom Postgres certs.
-        options = dict(cursor_factory=RealDictCursor, connect_timeout=10, options='-c timezone=UTC', sslmode=os.environ.get('DB_SSLMODE', 'prefer'))
-        if current_app.config['DATABASE_URL']:
-            conn = psycopg2.connect(current_app.config['DATABASE_URL'], **options)
-        else:
-            conn = psycopg2.connect(
-                host=os.environ.get('DB_HOST', 'localhost'),
-                database=os.environ.get('DB_NAME', 'vulntrack'),
-                user=os.environ.get('DB_USER', 'postgres'),
-                password=os.environ.get('DB_PASS', ''),
-                **options,
-            )
+        return conn
+
+    # Production (AWS RDS & Legacy Docker Compose PostgreSQL)
+    # - RealDictCursor returns rows as dicts matching sqlite3.Row behavior.
+    # - timezone=UTC ensures timestamps are stored consistently regardless of server locale.
+    # Enforce TLS on AWS RDS (`DB_SSLMODE=require`), while defaulting to
+    # `prefer` so local Docker Compose works without custom Postgres certs.
+    options = dict(cursor_factory=RealDictCursor, connect_timeout=10, options='-c timezone=UTC', sslmode=os.environ.get('DB_SSLMODE', 'prefer'))
+    if current_app.config['DATABASE_URL']:
+        return psycopg2.connect(current_app.config['DATABASE_URL'], **options)
+    return psycopg2.connect(
+        host=os.environ.get('DB_HOST', 'localhost'),
+        database=os.environ.get('DB_NAME', 'vulntrack'),
+        user=os.environ.get('DB_USER', 'postgres'),
+        password=os.environ.get('DB_PASS', ''),
+        **options,
+    )
+
+
+@contextmanager
+def database():
+    """Context manager (`with database() as db:`) managing connection lifecycle.
+
+    Guarantees:
+      - Automatically opens either SQLite (tests/preview) or PostgreSQL (prod).
+      - Reuses a single connection per HTTP request via `g._db_conn` (closed in
+        `teardown_request`) to halve TLS handshake overhead on authenticated requests.
+      - Commits the transaction if the `with` block finishes without error.
+      - Rolls back the transaction if any Python exception is raised.
+      - Drops broken connections on DB errors and always closes standalone connections.
+    """
+    local = current_app.config['DB_ENGINE'] == 'sqlite'
+    in_request = has_request_context()
+    conn = getattr(g, '_db_conn', None) if in_request else None
+    if conn is None:
+        conn = _open_db_connection(local)
+        if in_request:
+            g._db_conn = conn
     try:
         yield Database(conn, local)
         conn.commit()
+    except (psycopg2.Error, sqlite3.Error):
+        with suppress(Exception):
+            conn.rollback()
+        if in_request and getattr(g, '_db_conn', None) is conn:
+            delattr(g, '_db_conn')
+        conn.close()
+        raise
     except Exception:
         conn.rollback()
         raise
     finally:
-        conn.close()
+        if not in_request:
+            conn.close()
 
 
 # ==============================================================================
@@ -673,6 +694,13 @@ def create_app(test_config=None):
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         return response
 
+    @app.teardown_request
+    def close_request_db(_exc=None):
+        """Close the per-request database connection once the HTTP response is complete."""
+        conn = g.pop('_db_conn', None)
+        if conn is not None:
+            conn.close()
+
     # --------------------------------------------------------------------------
     # JINJA2 TEMPLATE CONTEXT & FILTERS
     # --------------------------------------------------------------------------
@@ -770,11 +798,13 @@ def create_app(test_config=None):
             conditions.append('r.approved=TRUE')
 
         # Free-text search across title and description (capped at 150 chars).
-        # `%` wildcards are wrapped around the bound parameter, never concatenated into SQL.
+        # Literal LIKE wildcards (`\`, `%`, `_`) are escaped so searching for `%`
+        # does not act as a match-all query; values remain bound parameters.
         q = request.args.get('q', '').strip()[:150]
         if q:
-            conditions.append('(LOWER(r.title) LIKE LOWER(%s) OR LOWER(r.description) LIKE LOWER(%s))')
-            params.extend([f'%{q}%', f'%{q}%'])
+            escaped_q = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            conditions.append("(LOWER(r.title) LIKE LOWER(%s) ESCAPE '\\' OR LOWER(r.description) LIKE LOWER(%s) ESCAPE '\\')")
+            params.extend([f'%{escaped_q}%', f'%{escaped_q}%'])
 
         # Strict allowlist filtering for severity and status.
         # Because `name` comes from the hardcoded tuple below and `value` is checked
@@ -841,10 +871,48 @@ def create_app(test_config=None):
     @app.get('/admin/audit')
     @admin_required
     def audit_log():
-        """Display the 100 most recent security/moderation events."""
+        """Display filterable, paginated security and moderation events."""
+        conditions, params = [], []
+        q = request.args.get('q', '').strip()[:100]
+        if q:
+            escaped_q = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            conditions.append("(LOWER(actor) LIKE LOWER(%s) ESCAPE '\\' OR LOWER(detail) LIKE LOWER(%s) ESCAPE '\\')")
+            params.extend([f'%{escaped_q}%', f'%{escaped_q}%'])
+
+        event = request.args.get('event', '')
+        if event in AUDIT_EVENTS:
+            conditions.append('event=%s')
+            params.append(event)
+
+        where = ' AND '.join(conditions) or '1=1'
+        per_page = 25
+        page = max(1, request.args.get('page', 1, type=int))
+
         with database() as db:
-            events = db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 100')
-        return render_template('audit.html', events=events)
+            # nosec B608: `where` joins only hardcoded SQL fragments; user input is bound in `params`.
+            total = db.one('SELECT COUNT(*) AS n FROM audit_events WHERE ' + where, params)['n']  # nosec B608
+            pages = max(1, (total + per_page - 1) // per_page)
+            page = min(page, pages)
+            events = db.all(
+                'SELECT * FROM audit_events WHERE ' + where + ' ORDER BY id DESC LIMIT %s OFFSET %s',  # nosec B608
+                params + [per_page, (page - 1) * per_page],
+            )
+
+        def page_url(n):
+            """Preserve active search/event filters across pagination links."""
+            args = request.args.to_dict()
+            args['page'] = n
+            return url_for('audit_log', **args)
+
+        return render_template(
+            'audit.html',
+            events=events,
+            audit_events=AUDIT_EVENTS,
+            total=total,
+            page=page,
+            pages=pages,
+            page_url=page_url,
+        )
 
     # ==========================================================================
     # 6. AUTHENTICATION (REGISTER, LOGIN WITH RATE LIMITING, LOGOUT)
@@ -911,6 +979,8 @@ def create_app(test_config=None):
                     )
                     if not cur.rowcount:
                         error = t('flash.reg_username_taken')
+                    else:
+                        audit(db, 'Utworzono konto', detail=f'IP: {ip}', actor=username)
                 if not error:
                     flash(t('flash.reg_success'), 'success')
                     return redirect(url_for('login'))
@@ -1089,17 +1159,23 @@ def create_app(test_config=None):
     def revoke_session(sid):
         """Immediately revoke a single session server-side (kill-switch).
 
-        Authorization: Users may revoke only their own sessions; admins may
-        revoke any user's session. Protected by CSRF token in `protect_request()`.
+        Authorization: Users may revoke only their own sessions (other users'
+        session IDs return 404 to stay consistent with `visible_report()`);
+        admins may revoke any user's session. Protected by CSRF token in `protect_request()`.
         """
         with database() as db:
-            row = db.one('SELECT * FROM user_sessions WHERE id=%s', (sid,))
+            if is_admin():
+                row = db.one('SELECT * FROM user_sessions WHERE id=%s', (sid,))
+            else:
+                row = db.one('SELECT * FROM user_sessions WHERE id=%s AND user_id=%s', (sid, g.user['id']))
             if not row:
                 abort(404)
-            if not is_admin() and row['user_id'] != g.user['id']:
-                abort(403)
             db.execute('UPDATE user_sessions SET revoked=TRUE WHERE id=%s', (sid,))
             audit(db, 'Unieważniono sesję', detail=f"IP: {row['ip']}")
+        if sid == session.get('sid'):
+            session.clear()
+            flash(t('flash.session_revoked'), 'info')
+            return redirect(url_for('login'))
         flash(t('flash.session_revoked'), 'info')
         return redirect(url_for('active_sessions'))
 
@@ -1297,7 +1373,10 @@ def create_app(test_config=None):
 
     @app.errorhandler(HTTPException)
     def http_error(error):
-        """Render friendly localized error pages instead of default Werkzeug HTML."""
+        """Render friendly localized error pages and audit unauthorized 403 attempts."""
+        if error.code == 403 and g.get('user'):
+            with database() as db:
+                audit(db, 'Odmowa dostępu', detail=f'{request.method} {request.path}')
         messages = {
             403: t('error.403'),
             404: t('error.404'),

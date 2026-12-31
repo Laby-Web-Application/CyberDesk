@@ -26,6 +26,37 @@
   </div>
 
   <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>{{ t('audit.list_heading') }} <span class="count">{{ total }}</span></h2>
+        <p>{{ t('audit.list_sub') }}</p>
+      </div>
+      <span class="muted small">{{ t('index.newest_first') }}</span>
+    </div>
+
+    <form method="get" class="filters" aria-label="{{ t('audit.filters_aria') }}">
+      <div class="search-field">
+        {{ icon('search') }}
+        <label class="visually-hidden" for="audit_q">{{ t('audit.search_label') }}</label>
+        <input id="audit_q" type="search" name="q" value="{{ request.args.get('q', '') }}"
+               placeholder="{{ t('audit.search_placeholder') }}" maxlength="100">
+      </div>
+
+      <label class="visually-hidden" for="audit_event">{{ t('audit.event_label') }}</label>
+      <select name="event" id="audit_event">
+        <option value="">{{ t('audit.event_any') }}</option>
+        {% for ev in audit_events %}
+          <option value="{{ ev }}" {{ 'selected' if request.args.get('event')==ev }}>{{ ev|audit_event_label }}</option>
+        {% endfor %}
+      </select>
+
+      <button class="button button-light">{{ icon('filter') }} {{ t('index.filter_btn') }}</button>
+
+      {% if request.args.get('q') or request.args.get('event') %}
+        <a class="clear-filter" href="{{ url_for('audit_log') }}">{{ t('index.clear_filter') }}</a>
+      {% endif %}
+    </form>
+
     <div class="table-scroll">
       <table class="reports-table audit-table">
         <thead>
@@ -49,7 +80,7 @@
               <td>{{ audit_detail_label(e.event, e.detail) }}</td>
             </tr>
           {% else %}
-            {# Fallback shown when the audit_events table is empty. #}
+            {# Fallback shown when the audit_events table is empty or no rows match filters. #}
             <tr>
               <td colspan="5">
                 <div class="empty-state">
@@ -62,6 +93,18 @@
           {% endfor %}
         </tbody>
       </table>
+    </div>
+
+    <div class="table-footer">
+      <span>{{ t('audit.pagination_summary', total=total, page=page, pages=pages) }}</span>
+      <div class="pagination-controls">
+        {% if page > 1 %}
+          <a class="button button-light button-small" href="{{ page_url(page - 1) }}">{{ t('index.prev_page') }}</a>
+        {% endif %}
+        {% if page < pages %}
+          <a class="button button-light button-small" href="{{ page_url(page + 1) }}">{{ t('index.next_page') }} {{ icon('arrow-right') }}</a>
+        {% endif %}
+      </div>
     </div>
   </section>
 {% endblock %}
