@@ -495,3 +495,79 @@ def test_revoke_all_other_sessions_admin_scope(app, client):
     assert audit_page.status_code == 200
     assert 'All other sessions revoked' in audit_page.text
     assert '2 (all users)' in audit_page.text
+
+
+def test_session_server_side_idle_and_absolute_expiration(app, client):
+    """Server-side idle and absolute timeouts invalidate sessions, hide them from /sessions, and exclude them from revoke-all."""
+    # 1. Sign in user on two sessions (one will expire via idle TTL, one via absolute TTL) + admin to observe.
+    assert login(client).status_code == 302
+    with client.session_transaction() as sess:
+        idle_sid = sess['sid']
+
+    abs_client = app.test_client()
+    assert login(abs_client).status_code == 302
+    with abs_client.session_transaction() as sess:
+        abs_sid = sess['sid']
+
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    # Backdate `last_seen` beyond idle TTL (2h) on `idle_sid`, and `created_at` beyond absolute TTL (24h) on `abs_sid`.
+    with app.app_context(), database() as db:
+        db.execute("UPDATE user_sessions SET last_seen='2020-01-01 00:00:00' WHERE id=%s", (idle_sid,))
+        db.execute("UPDATE user_sessions SET created_at='2020-01-01 00:00:00' WHERE id=%s", (abs_sid,))
+
+    # 2. Both expired sessions are immediately rejected and their cookies cleared.
+    assert client.get('/my-reports').status_code == 302
+    with client.session_transaction() as sess:
+        assert 'user_id' not in sess and 'sid' not in sess
+
+    assert abs_client.get('/my-reports').status_code == 302
+    with abs_client.session_transaction() as sess:
+        assert 'user_id' not in sess and 'sid' not in sess
+
+    # 3. Admin's /sessions list hides both expired sessions, and revoke-all reports none to terminate.
+    sessions_html = admin_client.get('/sessions').text
+    assert 'disabled title="No other active sessions to terminate"' in sessions_html
+    assert post(admin_client, '/sessions/revoke-all').status_code == 302
+    assert 'No other active sessions to terminate.' in admin_client.get('/sessions').text
+
+
+def test_stale_session_pruning_on_login(app, client, monkeypatch):
+    """Probabilistic pruning on login removes revoked and expired rows while keeping active sessions."""
+    # Create an active session, a revoked session, an idle-expired session, and an absolute-expired session.
+    active_client = app.test_client()
+    assert login(active_client).status_code == 302
+    with active_client.session_transaction() as sess:
+        active_sid = sess['sid']
+
+    revoked_client = app.test_client()
+    assert login(revoked_client).status_code == 302
+    with revoked_client.session_transaction() as sess:
+        revoked_sid = sess['sid']
+    assert post(revoked_client, '/logout').status_code == 302
+
+    idle_client = app.test_client()
+    assert login(idle_client).status_code == 302
+    with idle_client.session_transaction() as sess:
+        idle_sid = sess['sid']
+
+    abs_client = app.test_client()
+    assert login(abs_client).status_code == 302
+    with abs_client.session_transaction() as sess:
+        abs_sid = sess['sid']
+
+    with app.app_context(), database() as db:
+        db.execute("UPDATE user_sessions SET last_seen='2020-01-01 00:00:00' WHERE id=%s", (idle_sid,))
+        db.execute("UPDATE user_sessions SET created_at='2020-01-01 00:00:00' WHERE id=%s", (abs_sid,))
+
+    # Force probabilistic pruning to fire on the next login attempt.
+    monkeypatch.setattr('app.secrets.randbelow', lambda _n: 0)
+    assert login(client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    with client.session_transaction() as sess:
+        new_admin_sid = sess['sid']
+
+    with app.app_context(), database() as db:
+        remaining = {row['id'] for row in db.all('SELECT id FROM user_sessions')}
+    assert remaining == {active_sid, new_admin_sid}
+    assert revoked_sid not in remaining and idle_sid not in remaining and abs_sid not in remaining

@@ -135,5 +135,6 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     revoked BOOLEAN NOT NULL DEFAULT FALSE
 );
 
--- Accelerates per-user lookups on `/sessions` and session revocation queries
+-- Accelerates per-user lookups on `/sessions`, session revocation, and stale-session pruning
 CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions (user_id);
+CREATE INDEX IF NOT EXISTS user_sessions_last_seen ON user_sessions (last_seen);
