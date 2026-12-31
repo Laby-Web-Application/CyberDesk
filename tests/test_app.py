@@ -715,3 +715,40 @@ def test_per_request_db_connection_reuse(app, client, monkeypatch):
     monkeypatch.setattr(app_module, '_open_db_connection', counting_open)
     assert client.get('/my-reports').status_code == 200
     assert len(calls) == 1
+
+
+def test_audit_log_filtering_and_pagination(app, client):
+    """Admin audit log supports event-type filtering, actor/detail search (with wildcard escaping), and pagination."""
+    assert login(client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    # Seed 30 synthetic audit events across two event types to span 2 pages (25 per page).
+    with app.app_context(), database() as db:
+        for i in range(26):
+            db.execute(
+                "INSERT INTO audit_events (actor, event, detail) VALUES (%s, %s, %s)",
+                ('botuser', 'Nieudane logowanie', f'IP: 198.51.100.{i}'),
+            )
+        db.execute(
+            "INSERT INTO audit_events (actor, event, detail) VALUES (%s, %s, %s)",
+            ('alice', 'Zmieniono hasło', 'IP: 203.0.113.9'),
+        )
+
+    # Pagination: 28 total events (1 admin login + 26 failed logins + 1 password change) -> 2 pages.
+    p1 = client.get('/admin/audit')
+    assert p1.status_code == 200 and 'page 1 of 2' in p1.text
+    p2 = client.get('/admin/audit?page=2')
+    assert p2.status_code == 200 and 'page 2 of 2' in p2.text
+    assert client.get('/admin/audit?page=abc').status_code == 200
+    assert 'page 2 of 2' in client.get('/admin/audit?page=99').text
+
+    # Event-type filter narrows down to the exact event type.
+    filtered = client.get('/admin/audit?event=Zmieniono+has%C5%82o')
+    assert filtered.status_code == 200
+    assert 'Total events: 1' in filtered.text and '203.0.113.9' in filtered.text
+
+    # Actor/detail search works and escapes literal `%` wildcards.
+    by_actor = client.get('/admin/audit?q=alice')
+    assert 'Total events: 1' in by_actor.text and '203.0.113.9' in by_actor.text
+    by_detail = client.get('/admin/audit?q=198.51.100.15')
+    assert 'Total events: 1' in by_detail.text
+    assert 'Total events: 0' in client.get('/admin/audit?q=%25').text

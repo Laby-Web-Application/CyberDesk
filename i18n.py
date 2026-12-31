@@ -84,6 +84,9 @@ AUDIT_EVENT_LABELS = {
     },
 }
 
+# Canonical list of audit event keys (used as the server-side filter allowlist on `/admin/audit`).
+AUDIT_EVENTS = tuple(AUDIT_EVENT_LABELS['en'].keys())
+
 TRANSLATIONS = {
     'en': {
         # Base layout & navigation
@@ -336,14 +339,22 @@ TRANSLATIONS = {
         'audit.breadcrumb': 'Audit Log',
         'audit.eyebrow': 'ADMINISTRATION',
         'audit.heading': 'Audit Log',
-        'audit.subheading': 'Last 100 events related to reports, comments, and security.',
+        'audit.subheading': 'Security, authentication, and moderation events across CyberDesk.',
+        'audit.list_heading': 'Event history',
+        'audit.list_sub': 'Filter by event type or search by username and details.',
+        'audit.filters_aria': 'Audit log filters',
+        'audit.search_label': 'Search audit events',
+        'audit.search_placeholder': 'Search by user or details…',
+        'audit.event_label': 'Event type',
+        'audit.event_any': 'Any event',
+        'audit.pagination_summary': 'Total events: {total} · page {page} of {pages}',
         'audit.col_date': 'Date',
         'audit.col_user': 'User',
         'audit.col_event': 'Event',
         'audit.col_report': 'Report',
         'audit.col_details': 'Details',
         'audit.empty_title': 'No events',
-        'audit.empty_desc': 'New actions will appear here automatically.',
+        'audit.empty_desc': 'No events match the current filters.',
 
         # Error page (error.html)
         'error.title': 'Error {code}',
@@ -644,14 +655,22 @@ TRANSLATIONS = {
         'audit.breadcrumb': 'Dziennik zdarzeń',
         'audit.eyebrow': 'ADMINISTRACJA',
         'audit.heading': 'Dziennik zdarzeń',
-        'audit.subheading': 'Ostatnie 100 zmian dotyczących zgłoszeń i komentarzy.',
+        'audit.subheading': 'Zdarzenia bezpieczeństwa, uwierzytelniania i moderacji w CyberDesk.',
+        'audit.list_heading': 'Historia zdarzeń',
+        'audit.list_sub': 'Filtruj według typu zdarzenia lub wyszukaj po użytkowniku i szczegółach.',
+        'audit.filters_aria': 'Filtry dziennika zdarzeń',
+        'audit.search_label': 'Szukaj zdarzeń',
+        'audit.search_placeholder': 'Szukaj po użytkowniku lub szczegółach…',
+        'audit.event_label': 'Typ zdarzenia',
+        'audit.event_any': 'Każde zdarzenie',
+        'audit.pagination_summary': 'Liczba zdarzeń: {total} · strona {page} z {pages}',
         'audit.col_date': 'Data',
         'audit.col_user': 'Użytkownik',
         'audit.col_event': 'Zdarzenie',
         'audit.col_report': 'Zgłoszenie',
         'audit.col_details': 'Szczegóły',
         'audit.empty_title': 'Brak zdarzeń',
-        'audit.empty_desc': 'Nowe działania pojawią się tutaj automatycznie.',
+        'audit.empty_desc': 'Brak zdarzeń spełniających wybrane kryteria.',
 
         # Error page (error.html)
         'error.title': 'Błąd {code}',

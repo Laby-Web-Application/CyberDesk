@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Accelerates event-type filtering on `/admin/audit`
+CREATE INDEX IF NOT EXISTS audit_events_event ON audit_events (event);
+
 -- ------------------------------------------------------------------------------
 -- 6. USER_SESSIONS TABLE (Server-Side Session Registry)
 -- ------------------------------------------------------------------------------

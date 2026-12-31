@@ -39,6 +39,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from i18n import (
+    AUDIT_EVENTS,
     DEFAULT_LANG,
     LANG_COOKIE,
     SUPPORTED_LANGS,
@@ -870,10 +871,48 @@ def create_app(test_config=None):
     @app.get('/admin/audit')
     @admin_required
     def audit_log():
-        """Display the 100 most recent security/moderation events."""
+        """Display filterable, paginated security and moderation events."""
+        conditions, params = [], []
+        q = request.args.get('q', '').strip()[:100]
+        if q:
+            escaped_q = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            conditions.append("(LOWER(actor) LIKE LOWER(%s) ESCAPE '\\' OR LOWER(detail) LIKE LOWER(%s) ESCAPE '\\')")
+            params.extend([f'%{escaped_q}%', f'%{escaped_q}%'])
+
+        event = request.args.get('event', '')
+        if event in AUDIT_EVENTS:
+            conditions.append('event=%s')
+            params.append(event)
+
+        where = ' AND '.join(conditions) or '1=1'
+        per_page = 25
+        page = max(1, request.args.get('page', 1, type=int))
+
         with database() as db:
-            events = db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 100')
-        return render_template('audit.html', events=events)
+            # nosec B608: `where` joins only hardcoded SQL fragments; user input is bound in `params`.
+            total = db.one('SELECT COUNT(*) AS n FROM audit_events WHERE ' + where, params)['n']  # nosec B608
+            pages = max(1, (total + per_page - 1) // per_page)
+            page = min(page, pages)
+            events = db.all(
+                'SELECT * FROM audit_events WHERE ' + where + ' ORDER BY id DESC LIMIT %s OFFSET %s',  # nosec B608
+                params + [per_page, (page - 1) * per_page],
+            )
+
+        def page_url(n):
+            """Preserve active search/event filters across pagination links."""
+            args = request.args.to_dict()
+            args['page'] = n
+            return url_for('audit_log', **args)
+
+        return render_template(
+            'audit.html',
+            events=events,
+            audit_events=AUDIT_EVENTS,
+            total=total,
+            page=page,
+            pages=pages,
+            page_url=page_url,
+        )
 
     # ==========================================================================
     # 6. AUTHENTICATION (REGISTER, LOGIN WITH RATE LIMITING, LOGOUT)
