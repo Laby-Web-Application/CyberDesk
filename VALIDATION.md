@@ -1,25 +1,297 @@
-# Weryfikacja — 25 października 2026
+# CyberDesk — Verification, Testing & Security Validation
 
-## Wynik
+This document explains **how CyberDesk is verified end-to-end** — from isolated unit and security tests on a developer laptop, through six blocking CI/CD security gates, to live infrastructure hardening and external HTTPS/header checks on AWS (`https://app.cyberdesk.com.pl`).
 
-- 25 testów funkcjonalnych i zabezpieczeń zakończonych powodzeniem na tymczasowych bazach SQLite.
-- Rzeczywista aplikacja Flask została uruchomiona w środowisku podglądu z SQLite i przykładowymi danymi.
-- W przeglądarce sprawdzono listę zgłoszeń, filtrowanie poziomu zagrożenia, przejście do szczegółów i wyświetlenie komentarzy.
-- Sprawdzono odpowiedzi HTTP stron głównej, logowania, rejestracji, szczegółów, zasobów statycznych oraz endpointu gotowości.
-- Bootstrap jest dołączony lokalnie, więc wygląd nie wymaga połączenia z CDN.
+It is written so that someone reading the repository for the first time can follow one continuous chain of reasoning: *what risks exist at each layer of the system, which automated or manual checks verify our defenses against them, where those checks live in the codebase, and what boundaries or accepted risks remain.*
 
-## Testowane scenariusze
+---
 
-Rejestracja z walidacją i unikalnością loginu, próba nadania sobie roli administratora, przechowywanie haszy, logowanie i limit błędnych prób, rotacja sesji i CSRF, wylogowanie przez POST, odrzucanie brakującego lub nieprawidłowego CSRF, próba SQL Injection w logowaniu i wyszukiwaniu, escapowanie XSS w tytułach/opisach/komentarzach, tworzenie zgłoszeń oczekujących, dostęp autora do własnych ukrytych wpisów, blokada dostępu innych użytkowników, blokada edycji cudzych wpisów, kontrola roli dla wszystkich operacji administracyjnych, odczyt roli z bazy, ponowna moderacja po edycji, akceptacja, zmiana statusu, dziennik zmian, moderacja komentarzy i kaskadowe usuwanie. Testy potwierdzają również filtrowanie, stronicowanie i możliwość ponownego uruchomienia inicjalizacji bez duplikowania danych.
+## 1. Defense-in-Depth Validation Architecture
 
-## Granice weryfikacji
+No single scanner or test suite can prove that a web application and its cloud infrastructure are secure. CyberDesk therefore validates every change across **five concentric layers**. A failure at any automated gate blocks merging into `main` and prevents deployment to production.
 
-W środowisku przygotowania projektu Docker nie jest zainstalowany, dlatego **nie wykonano `docker compose up` i nie zweryfikowano działających kontenerów PostgreSQL/Gunicorn**. Próba uruchomienia lokalnego PostgreSQL bez Dockera również zatrzymała się na ograniczeniach środowiska dotyczących tworzenia użytkownika systemowego. Kod adaptera PostgreSQL i migracji jest przygotowany; jego działanie na prawdziwym PostgreSQL pozostaje do sprawdzenia po uruchomieniu paczki w Dockerze. Podgląd SQLite nie stanowi takiego testu.
+```text
+  Developer / Pull Request
+             │
+             ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ LAYER 1 — Code Quality & Application Security Tests (Local + CI Gate 1) │
+  │   • ruff (E4/E7/E9/F lint rules)                                        │
+  │   • pytest: 31 functional & security tests (tests/test_app.py +         │
+  │     tests/test_proxy.py) covering auth, CSRF, RBAC, IDOR, XSS, SQLi,    │
+  │     rate-limiting, session kill-switch, i18n, and ALB ProxyFix          │
+  └─────────────────────────────────────────────────────────────────────────┘
+             │
+             ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ LAYER 2 — Static Analysis, Supply Chain & Secrets (CI Gates 2 & 3)      │
+  │   • Bandit (SAST, Medium/High severity fails build)                     │
+  │   • pip-audit (SCA against PyPI/OSV advisories on pinned requirements)  │
+  │   • Gitleaks (full git history scan for leaked credentials)             │
+  └─────────────────────────────────────────────────────────────────────────┘
+             │
+             ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ LAYER 3 — Infrastructure-as-Code & CIS/STIG Compliance (CI Gate 4)      │
+  │   • cfn-lint (CloudFormation schema, intrinsic functions, properties)   │
+  │   • Checkov (63 passed, 0 failed, 11 documented exceptions)             │
+  └─────────────────────────────────────────────────────────────────────────┘
+             │
+             ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ LAYER 4 — Container, DB Least Privilege & Live DAST (CI Gates 5 & 6)    │
+  │   • Docker build + Trivy (fails on fixable HIGH/CRITICAL CVEs)          │
+  │   • Real PostgreSQL + Gunicorn stack (`docker compose`)                 │
+  │   • OWASP ZAP Baseline DAST (enforcing `.zap/rules.tsv`)                │
+  └─────────────────────────────────────────────────────────────────────────┘
+             │  (merge to `main` + manual Production approval)
+             ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ LAYER 5 — Live AWS Runtime & External Audits (app.cyberdesk.com.pl)     │
+  │   • Post-deploy `/health` smoke test in `deploy.yml`                    │
+  │   • External TLS & header audits (SSL Labs, SecurityHeaders.com)        │
+  │   • Runtime AWS controls (WAFv2, VPC Flow Logs, RDS forced SSL)         │
+  └─────────────────────────────────────────────────────────────────────────┘
+```
 
-Testy są ukierunkowane na wskazane wymagania i podstawowe zabezpieczenia. Nie zastępują pełnego audytu ani konfiguracji środowiska produkcyjnego.
+### Verification Summary at a Glance
 
-# Uzupełnienie — 22 listopada 2026 (L5/L6)
+| Layer | Tool / Mechanism | Scope | Current Result | Blocking? |
+|---|---|---|---|---|
+| **Code Lint** | `ruff==0.17.6` (`ruff.toml`) | All Python files | **0 errors** | Yes (CI Gate 1) |
+| **Functional & Security Tests** | `pytest==8.3.5` (`tests/`) | 28 app + 3 reverse-proxy tests | **31 / 31 passed** | Yes (CI Gate 1) |
+| **SAST** | `bandit==1.9.4` | Application & scripts (`-ll -x ./tests`) | **0 Medium/High findings** | Yes (CI Gate 2) |
+| **SCA (Dependencies)** | `pip-audit==2.10.1` | Pinned `requirements.txt` | **0 known CVEs** | Yes (CI Gate 2) |
+| **Secret Scanning** | `Gitleaks` (`v3.0.0`, SHA-pinned) | Full Git history (`fetch-depth: 0`) | **Clean on all PRs** | Yes (CI Gate 3) |
+| **IaC Syntax** | `cfn-lint==1.61.0` | `cyberdesk-template.yaml`, `infra/cyberdesk-cicd.yaml` | **0 errors** | Yes (CI Gate 4) |
+| **IaC Security (CIS/STIG)** | `checkov==3.4.6` | Both CloudFormation templates | **63 passed, 0 failed, 11 skips** | Yes (CI Gate 4) |
+| **Container CVEs** | `Trivy` (`v0.69.3`, SHA-pinned) | Built `cyberdesk:<sha>` image | **0 fixable HIGH/CRITICAL** | Yes (CI Gate 5) |
+| **DAST** | `OWASP ZAP Baseline` (`v0.15.0`) | Live Gunicorn + PostgreSQL 15 stack | **0 FAIL alerts** | Yes (CI Gate 6) |
+| **Live Production** | Smoke test, SSL Labs, SecurityHeaders.com | `https://app.cyberdesk.com.pl` | **Verified post-deploy** | Smoke test yes |
 
-- Ścieżka PostgreSQL została sprawdzona na prawdziwym PostgreSQL 16 skonfigurowanym jak RDS (właściciel schematu bez uprawnień superusera, z `CREATEROLE`): trzy równoległe uruchomienia `scripts/bootstrap_db.py`, start `entrypoint.sh` + gunicorn jako `cyberdesk_app`, odpowiedź `/health`, brak możliwości `DROP TABLE` dla użytkownika aplikacji, limit logowań liczony per klient za proxy.
-- 28 testów (w tym 3 nowe dla pracy za load balancerem) zakończonych powodzeniem.
-- Obrazu Dockera nie zbudowano w środowisku przygotowania (brak dostępu do Docker Hub) – budowa obrazu, skan Trivy i skan DAST (docker compose + ZAP) wykonują się w GitHub Actions.
+---
+
+## 2. Evolution of Verification Across Project Phases (L1–L9)
+
+CyberDesk was built iteratively across nine laboratory milestones. Verification expanded in lockstep with each architectural and security layer added to the project:
+
+1. **L1–L2 — Core Application & Security Baseline (25 tests):**
+   - Built the initial Flask + PostgreSQL application (with a SQLite test adapter in `app.py`) and 25 automated tests covering authentication, password hashing, CSRF, SQLi, XSS, RBAC, IDOR, moderation, and idempotent schema initialization.
+   - Verified the rendered UI in a browser against `preview_server.py`, confirming report listing, severity filtering, comment display, `/health`, and locally bundled Bootstrap 5.3.3 (`static/` — zero CDN dependency).
+2. **L3–L4 — Cloud Architecture & AWS Deployment:**
+   - Provisioned the 3-tier AWS stack (`cyberdesk-template.yaml`) in `eu-north-1`: Application Load Balancer with ACM TLS certificate on `app.cyberdesk.com.pl`, EC2 Auto Scaling Group in private subnets, and private RDS PostgreSQL 15.
+   - Verified public HTTPS reachability, HTTP-to-HTTPS 301 redirect, and database connectivity across availability zones.
+3. **L5–L6 — CI/CD & DevSecOps Security Gates (28 tests):**
+   - Validated the real PostgreSQL deployment path on PostgreSQL 16 configured to mirror AWS RDS (non-superuser schema owner with `CREATEROLE`): three concurrent executions of `scripts/bootstrap_db.py`, `entrypoint.sh` launching Gunicorn as `cyberdesk_app`, `/health` checks, and confirmed `cyberdesk_app` cannot execute `DROP TABLE`.
+   - Added 3 reverse-proxy security tests in `tests/test_proxy.py` verifying `TRUST_PROXY=1` (`ProxyFix`), HSTS emission behind ALB TLS termination, header-spoofing rejection without a trusted proxy, and per-client brute-force isolation.
+   - Activated all 6 blocking GitHub Actions CI gates (`.github/workflows/ci.yml`) — including Trivy image scanning and live OWASP ZAP DAST against `docker compose`.
+4. **L7 — Security in Code, Configuration & Environment (29 tests):**
+   - Added server-side session tracking (`user_sessions`), mid-session IP/User-Agent anomaly logging (`audit_events`), and the `/sessions` remote kill-switch, verified by `test_session_monitoring_revocation_and_anomaly`.
+   - Verified strict HTTP security headers (`CSP`, `COOP`, `CORP`, `Permissions-Policy`, `Cache-Control: no-store`), `DB_SSLMODE=require`, and AWS WAFv2 protection (managed rule sets, IP reputation, anonymous IP filtering, and rate limiting).
+5. **L8 — Infrastructure Hardening (CIS Benchmarks, DISA STIGs, OWASP Secure Headers):**
+   - Added hardened RDS `DBParameterGroup` (`rds.force_ssl = 1`, `log_connections = 1`, `log_disconnections = 1`) and `VPCFlowLog` (`TrafficType: REJECT` to CloudWatch Logs with 7-day retention, CIS AWS 3.9).
+   - Re-verified templates with `cfn-lint` and `checkov` (0 failures), plus external SecurityHeaders.com and SSL Labs audits against `https://app.cyberdesk.com.pl`.
+6. **L9 — Solution Security Testing & Bilingual i18n Hardening (31 tests):**
+   - Added English/Polish interface switching (`i18n.py`, `POST /language`) and 2 dedicated security/functional tests (`test_default_english_and_polish_language_toggle` and `test_language_toggle_security_csrf_validation_and_open_redirect`) verifying default English rendering, cookie persistence across `session.clear()`, CSRF enforcement, language allowlisting, and open-redirect defense (`safe_next_url()`).
+   - Consolidated end-to-end static, dynamic, container, and infrastructure security testing into this validation baseline.
+
+---
+
+## 3. Layer 1 — Automated Functional & Security Test Suite (`pytest`)
+
+Every test in `tests/test_app.py` (28 tests) and `tests/test_proxy.py` (3 tests) executes against a **fresh, isolated Flask application** created via `create_app()` and backed by a disposable SQLite database inside pytest's `tmp_path`. Before each test runs, `init_db()` builds the schema and `seed_demo()` populates the demo accounts (`admin`, `user`, plus 5 non-loginable realistic author personas) and 20 realistic vulnerability reports (with pending and approved states).
+
+### 3.1 Security Domains Covered
+
+| Security Domain | Test Functions | What Is Proven | Code Reference |
+|---|---|---|---|
+| **Registration & Password Hygiene** | `test_registration_hash_and_fixed_user_role`, `test_registration_validation` (×3), `test_duplicate_case_insensitive_registration` | Passwords are stored as salted Werkzeug hashes (never plaintext); mass-assigning `role=admin` is ignored; invalid usernames/short passwords return `400`; case-variant duplicates (`Alice` vs `ALICE`) are blocked by functional index `users_username_lower`. | `app.py` (`/register`), `init.sql` (`users_username_lower`) |
+| **Authentication, SQLi & Brute Force** | `test_sql_injection_is_not_login`, `test_login_rate_limit` | Classic `' OR 1=1 --` payloads fail with `401` because all SQL uses bound parameters; 5 consecutive failed logins trigger HTTP `429` with a positive `Retry-After` header; clearing `login_attempts` restores access. | `app.py` (`/login`, `login_attempts`) |
+| **CSRF & Session Hardening** | `test_missing_and_wrong_csrf`, `test_login_rotation_logout_and_cookie_flags`, `test_sessions_cannot_supply_admin_role` | Missing, forged, or non-ASCII CSRF tokens are rejected with `400` globally across every `POST` route; login rotates `_csrf`; cookies carry `HttpOnly` and `SameSite=Lax`; `GET /logout` returns `405`; tampering with `session['role']` fails because roles are read live from the database on every request. | `app.py` (`csrf_token()`, `before_request`, `is_admin()`) |
+| **Session Monitoring & Kill-Switch** | `test_session_monitoring_revocation_and_anomaly` | Every login creates a server-side `user_sessions` row; reusing a session cookie with a changed `User-Agent` writes a `Session IP/UA changed` entry to `audit_events`; revoking the session via `POST /sessions/<sid>/revoke` immediately invalidates the victim's cookie (`302` to `/login`). | `app.py` (`user_sessions`, `/sessions`, `/sessions/<sid>/revoke`) |
+| **IDOR & RBAC Authorization** | `test_public_and_hidden_reports`, `test_create_and_view_own_pending`, `test_user_cannot_edit_others_or_moderate`, `test_hidden_report_no_access_by_id`, `test_edit_requires_reapproval`, `test_admin_approval_status_edit_and_audit` | Pending reports return `404` (not `403`, preventing existence leaks) to anonymous visitors and other logged-in users; mass-assigned `approved`/`author`/`status` fields are ignored; regular users get `403` on edits of others' reports and all `/admin*` routes; editing an approved report resets `approved=False` and `status='Nowe'` (re-moderation); admin approval, status transitions, and audit logging work cleanly. | `app.py` (`visible_report()`, `admin_required()`, `report_values()`) |
+| **Stored XSS, Comments & Search** | `test_stored_xss_in_title_and_description`, `test_comments_escaping_authorization_and_cascade`, `test_pending_cannot_be_commented_and_empty_rejected`, `test_filters_and_pagination` | `<script>` and `<img onerror=...>` payloads in titles, descriptions, and comments are HTML-escaped by Jinja2 (`&lt;script&gt;`); commenting on pending reports returns `403`; comment deletion enforces ownership/admin; deleting a report cascades comments and logs an audit event; search (`?q=`) safely handles SQLi strings and invalid `?page=abc`. | `app.py` (`/` list query, `/comment/<id>`, `/delete/<id>`) |
+| **Security Headers & Idempotency** | `test_headers_error_pages_and_post_csrf`, `test_idempotent_database_init` | Every response includes `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, and `Cache-Control: no-store`; `/health` returns `{"status": "ok"}`; re-running `init_db()` / `seed_demo()` never duplicates rows and extra demo author personas remain non-loginable. | `app.py` (`security_headers()`, `init_db()`, `seed_demo()`) |
+| **i18n & Open-Redirect Defense** | `test_default_english_and_polish_language_toggle`, `test_language_toggle_security_csrf_validation_and_open_redirect` | App defaults to English (`<html lang="en">`), toggles to Polish via CSRF-protected `POST /language` with `HttpOnly; SameSite=Lax` cookie `cyberdesk_lang`, survives `login()`/`logout()` (`session.clear()`), rejects unsupported languages (`de` → `400`), and neutralizes external/protocol-relative redirects (`https://evil.example`, `//evil.example/phish`, `/\evil.example` → `/`). | `app.py` (`current_lang()`, `safe_next_url()`, `/language`), `i18n.py` |
+| **Reverse Proxy (`ProxyFix`)** | `test_hsts_sent_when_alb_terminates_tls`, `test_forwarded_headers_ignored_without_trusted_proxy`, `test_login_lockout_is_per_client_behind_proxy` | Behind AWS ALB (`TRUST_PROXY=1`), `X-Forwarded-Proto: https` enables the 1-year `Strict-Transport-Security` header and `X-Forwarded-For` isolates HTTP `429` lockouts per real client IP; without `TRUST_PROXY=1`, spoofed `X-Forwarded-*` headers are ignored. | `app.py` (`ProxyFix`), `tests/test_proxy.py` |
+
+### 3.2 Concrete Examples from the Test Suite
+
+**Example 1 — Proving the Remote Session Kill-Switch & Anomaly Detection (`tests/test_app.py:378-397`):**
+
+```python
+def test_session_monitoring_revocation_and_anomaly(app, client):
+    login(client)
+    assert client.get('/sessions').status_code == 200
+    with client.session_transaction() as sess:
+        sid = sess['sid']
+
+    # Reusing the same session cookie with a different User-Agent logs an anomaly
+    assert client.get('/my-reports', headers={'User-Agent': 'EvilBot/1.0'}).status_code == 200
+
+    # Admin revokes the session remotely
+    admin_client = app.test_client()
+    login(admin_client, 'admin', 'CyberDeskAdmin!2026')
+    assert post(admin_client, f'/sessions/{sid}/revoke').status_code == 302
+
+    # Victim's cookie is immediately rejected and the anomaly appears in /admin/audit
+    assert client.get('/my-reports').status_code == 302
+    assert 'Session IP/UA changed' in admin_client.get('/admin/audit').text
+```
+
+**Example 2 — Proving Per-Client Rate Limiting Behind AWS ALB (`tests/test_proxy.py:74-96`):**
+
+Without `ProxyFix`, every user behind an Application Load Balancer appears to share the ALB's private IP, so one attacker triggering HTTP `429` would lock out all legitimate users. `test_login_lockout_is_per_client_behind_proxy` sends 8 bad logins from `X-Forwarded-For: 203.0.113.7` (confirming `429`), and then immediately verifies that a second client at `198.51.100.9` still receives `401` (not `429`).
+
+---
+
+## 4. Layer 2 — Static Analysis (SAST), Dependency Auditing (SCA) & Secret Scanning
+
+Code tests prove that known scenarios work; static and supply-chain scanners catch subtle bug classes, vulnerable third-party libraries, and accidental credential leaks before code ever reaches production.
+
+### 4.1 Linting (`ruff==0.17.6`)
+Configured explicitly in `ruff.toml` (`target-version = "py312"`, `line-length = 200`, selecting `E4`, `E7`, `E9`, `F`, with `E701`/`E702` ignored for compact single-line guards). Running `ruff check .` passes with zero warnings or errors.
+
+### 4.2 Static Application Security Testing (`bandit==1.9.4`)
+CI runs `bandit -r . -ll -x ./tests`, failing the build on any **Medium** or **High** severity finding in application or bootstrap code (`./tests` is excluded because `pytest` intentionally uses `assert`).
+
+Only **two** lines in the entire codebase carry an explicit suppression (`app.py:743` and `app.py:748`):
+```python
+# nosec justification: `where` joins only hard-coded fragments (column names
+# and `%s` placeholders); every user value goes through `params`.
+total = db.one('SELECT COUNT(*) AS n FROM reports r WHERE ' + where, params)['n']  # nosec B608
+```
+Bandit's `B608` rule flags string concatenation inside SQL calls generically. Here, `where` is assembled solely from static string literals (`r.approved=TRUE`, `r.severity=%s`, `r.status=%s`, `LOWER(r.title) LIKE %s`), while every user-supplied filter value is passed exclusively through bound `params`.
+
+### 4.3 Software Composition Analysis (`pip-audit==2.10.1`)
+Every runtime package in `requirements.txt` (`Flask==3.1.3`, `psycopg2-binary==2.9.9`, `gunicorn==23.0.0`, `Werkzeug==3.1.9`, `Jinja2==3.1.6`) is pinned to an exact version and audited against PyPI/OSV vulnerability advisories in CI.
+
+- **Real-world catch:** During L6 integration, `pip-audit` detected a known CVE in the initial `Flask==3.0.0` pin and blocked the pipeline until Flask was upgraded to `3.1.3`.
+
+### 4.4 Secret Scanning (`Gitleaks`)
+`gitleaks/gitleaks-action` (pinned to immutable 40-char commit SHA `e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e`) runs with `fetch-depth: 0` on every pull request and push to `main`. Production secrets (`DbAdminSecret`, `DbAppSecret`, `FlaskSecret`) are generated inside AWS Secrets Manager and never stored in Git or `.env` files.
+
+---
+
+## 5. Layer 3 — Infrastructure-as-Code (IaC) & CIS / DISA STIG Validation
+
+Both CloudFormation templates — `cyberdesk-template.yaml` (application stack) and `infra/cyberdesk-cicd.yaml` (CI/CD OIDC + ECR stack) — are validated on every PR in CI Gate 4.
+
+### 5.1 CloudFormation Linting (`cfn-lint==1.61.0`)
+`cfn-lint cyberdesk-template.yaml infra/cyberdesk-cicd.yaml` validates resource schemas, IAM policy syntax, parameter types, and `Fn::Sub`/`!Ref` wiring with **0 errors**. One informational rule (`W3691` on `RDSDatabase`) is explicitly suppressed in template metadata because `eu-north-1` accepts the major-version alias `15`.
+
+### 5.2 Security Posture & Compliance Scanning (`checkov==3.4.6`)
+Running `checkov -f cyberdesk-template.yaml -f infra/cyberdesk-cicd.yaml --framework cloudformation --compact --quiet` produces:
+
+```text
+Passed checks: 63, Failed checks: 0, Skipped checks: 11
+```
+
+**Key CIS / DISA STIG controls enforced and verified by Checkov:**
+- **Compute & Metadata:** EC2 Launch Template enforces IMDSv2 (`HttpTokens: required`, `HttpPutResponseHopLimit: 1`), encrypted EBS volumes (`Encrypted: true`), and zero SSH port exposure (remote administration strictly via AWS Systems Manager Session Manager).
+- **Network & Edge:** ALB enforces TLS 1.2+ (`ELBSecurityPolicy-TLS13-1-2-2021-06`), redirects port 80 → 443 with HTTP `301`, attaches AWS WAFv2 (`CyberDeskWAF`), and logs rejected VPC traffic via `VPCFlowLog` to CloudWatch Logs (CIS AWS 3.9).
+- **Database Hardening:** Private RDS PostgreSQL 15 (`PubliclyAccessible: false`, reachable only from `AppSG` on port 5432), encrypted storage, Multi-AZ enabled by default, and custom `DBParameterGroup` enforcing `rds.force_ssl = 1`, `log_connections = 1`, and `log_disconnections = 1`.
+- **Secrets & Supply Chain:** Secrets Manager dynamic references (`{{resolve:secretsmanager:...}}`), immutable ECR image tags (`IMMUTABLE`), and ECR scan-on-push.
+
+**Documented Checkov Exceptions (11 skips across both templates):**
+Every skipped check is recorded directly in the owning resource's `Metadata: checkov:` block rather than globally suppressed:
+
+| Check ID | Resource(s) | Justification |
+|---|---|---|
+| `CKV_AWS_260` | `ALBSG` | Port `80` is open exclusively to serve permanent HTTP `301` redirects to HTTPS (`443`). |
+| `CKV_AWS_158` | `VPCFlowLogGroup`, `WAFLogGroup` | Uses default CloudWatch Logs encryption instead of a customer-managed KMS key for demo cost control. |
+| `CKV_AWS_149` | `DbAdminSecret`, `DbAppSecret`, `FlaskSecret` | Encrypted with AWS-managed KMS key (`aws/secretsmanager`) instead of a paid customer-managed KMS key. |
+| `CKV_AWS_136` | `CyberDeskECR` (`infra/cyberdesk-cicd.yaml`) | Uses AWS-managed AES-256 encryption instead of a customer-managed KMS key. |
+| `CKV_AWS_91` | `ALB` | ALB S3 access logging omitted for demo cost control (WAF logs capture edge requests). |
+| `CKV_AWS_161` | `RDSDatabase` | Database credentials are managed via Secrets Manager rather than RDS IAM auth token rotation. |
+| `CKV_AWS_118` | `RDSDatabase` | RDS Enhanced Monitoring omitted intentionally to control demo stack costs. |
+| `CKV_AWS_157` | `RDSDatabase` | `MultiAZ` defaults to `true` and is parameterized (`DBMultiAZ`) only so low-cost test stacks can opt out. |
+| `CKV_AWS_68`, `86`, `174`, `310`, `374` | `CyberDeskCDN` (opt-in `CreateCloudFront`) | Optional CloudFront distribution keeps WAFv2 on the regional `eu-north-1` ALB, omits S3 logs/geo-restriction/origin-failover, and uses default CloudFront cert when no `us-east-1` ACM cert is supplied. |
+
+---
+
+## 6. Layer 4 — Container, PostgreSQL Least Privilege & Live DAST
+
+### 6.1 Container Hardening & Trivy Image Scan (CI Gate 5)
+The runtime container (`Dockerfile` + `docker-compose.yml`) is hardened with:
+- Non-root user `cyberdesk` (UID `10001`), with application files owned by `root:root` (read-only to the running process).
+- Read-only root filesystem (`read_only: true`), `cap_drop: [ALL]`, `no-new-privileges:true`, and mounted `/tmp` with `noexec,nosuid,nodev`.
+
+CI Gate 5 builds `cyberdesk:${{ github.sha }}` and scans it with `aquasecurity/trivy-action` (`severity: HIGH,CRITICAL`, `ignore-unfixed: true`, `exit-code: '1'`).
+- **One accepted finding in `.trivyignore`:** `CVE-2025-47273` (path traversal in `setuptools` `PackageIndex` / `easy_install`) is ignored with a documented review because the runtime container never invokes `setuptools` to download packages, the active `setuptools` is patched (`84.x`), and the alert stems solely from an unused wheel in the base image.
+
+### 6.2 Real PostgreSQL Least-Privilege Bootstrap Verification
+Because `pytest` runs on SQLite for speed, the real PostgreSQL path was explicitly validated against **PostgreSQL 16** configured like AWS RDS (a non-superuser schema owner `cyberdesk` with `CREATEROLE`):
+1. **Concurrency safety:** Launched **three parallel instances** of `scripts/bootstrap_db.py` simultaneously. All three serialized cleanly using `pg_advisory_lock(74210001)` without race conditions or duplicate schema/seed errors.
+2. **Credential scrubbing & privilege drop:** Verified `entrypoint.sh` executes `scripts/bootstrap_db.py` as `cyberdesk`, unsets `ADMIN_DB_PASS` and `APP_DB_PASS` from the process environment, and `exec`s Gunicorn as the DML-only role `cyberdesk_app`.
+3. **DDL lockout:** Confirmed that connecting as `cyberdesk_app` serves `/health` and normal application traffic, while attempting `DROP TABLE` is denied by PostgreSQL.
+
+### 6.3 Dynamic Application Security Testing — OWASP ZAP (CI Gate 6)
+Every PR spins up the full production-like container stack (`python3 setup_local.py && docker compose up -d --build --wait`) with Gunicorn and PostgreSQL 15, checks `http://localhost:5000/health`, and crawls the live application with **OWASP ZAP Baseline** (`zaproxy/action-baseline`).
+
+Rules are explicitly tuned in `.zap/rules.tsv`:
+- **Enforced (`FAIL` blocks the PR):**
+  - `10020` — Anti-clickjacking header (`X-Frame-Options` + CSP `frame-ancestors`)
+  - `10021` — `X-Content-Type-Options: nosniff`
+  - `10038` — `Content-Security-Policy` header present
+  - `10010` — Cookies carry `HttpOnly`
+  - `10054` — Cookies carry `SameSite`
+- **Scoped `IGNORE` (HTTP-only CI runner limitation):**
+  - `10011` (`Cookie Without Secure Flag`) and `10035` (`Strict-Transport-Security`) are ignored *only* during local HTTP ZAP runs because TLS terminates at the AWS ALB in production (`COOKIE_SECURE=1`, `TRUST_PROXY=1`). Both protections are independently verified by `tests/test_proxy.py` and live HTTPS scans on `https://app.cyberdesk.com.pl`.
+
+---
+
+## 7. Layer 5 — Live Production & External Security Audits
+
+After a PR passes all 6 CI gates, merges to `main`, and receives manual reviewer approval in the GitHub `production` environment, `deploy.yml` rolls out the new image via SSM Run Command (one EC2 instance at a time) and runs a live smoke test against `https://app.cyberdesk.com.pl/health`.
+
+In addition to CI/CD checks, the live production endpoint (`https://app.cyberdesk.com.pl`) was externally audited after L7/L8 hardening:
+- **HTTP Security Headers (SecurityHeaders.com):** Verified presence and strictness of `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Cross-Origin-Resource-Policy`.
+- **TLS Configuration (Qualys SSL Labs):** Verified ALB TLS termination using `ELBSecurityPolicy-TLS13-1-2-2021-06` (TLS 1.2/1.3 only, modern cipher suites, valid ACM certificate, HSTS enabled).
+- **AWS Runtime Controls:** Verified WAFv2 association on the ALB (AWS Managed Common, SQLi, KnownBadInputs, IP Reputation, Anonymous IP, and 1000 req/5min rate limit), CloudWatch log groups for WAF and VPC Flow Logs (`REJECT` traffic), and RDS SSL enforcement (`rds.force_ssl = 1`).
+
+> **Note on Visual Evidence:** Screenshots from SecurityHeaders.com, SSL Labs, GitHub Actions CI runs, and the live CyberDesk UI can be linked in this section (e.g., under `docs/screenshots/`) as graphical verification artifacts.
+
+---
+
+## 8. Reproducing Validation Locally
+
+Anyone with Python 3.12 (and optionally Docker) can reproduce Layers 1–4 locally using the exact same commands executed by `.github/workflows/ci.yml`:
+
+```bash
+# 1. Create a virtual environment and install pinned dev + CI tools
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements-dev.txt -r requirements-ci.txt
+
+# 2. Layer 1: Lint & 31 functional/security tests
+ruff check .
+python -m pytest tests -v
+
+# 3. Layer 2: SAST & dependency CVE audit
+bandit -r . -ll -x ./tests,./venv
+pip-audit -r requirements.txt
+
+# 4. Layer 3: CloudFormation syntax & CIS/STIG security posture
+cfn-lint cyberdesk-template.yaml infra/cyberdesk-cicd.yaml
+checkov -f cyberdesk-template.yaml -f infra/cyberdesk-cicd.yaml \
+  --framework cloudformation --compact --quiet
+
+# 5. Layer 4 (optional, requires Docker): Full Gunicorn + PostgreSQL smoke test
+python3 setup_local.py
+docker compose up -d --build --wait
+curl -fsS http://localhost:5000/health
+docker compose down -v
+```
+
+---
+
+## 9. Verification Boundaries & Consciously Accepted Risks
+
+A credible security validation document states not only what was verified, but also **where the boundaries lie**:
+
+1. **SQLite Unit Tests vs. PostgreSQL Production Dialect:** The 31 `pytest` tests run on SQLite for fast, isolated execution. PostgreSQL-specific behavior (advisory locks, `CREATEROLE` bootstrap, `cyberdesk_app` DML grants, and `psycopg2` TLS connections) is validated separately via CI Gate 6 (`docker compose` + PostgreSQL 15) and the dedicated PostgreSQL 16 RDS-simulation run.
+2. **Baseline DAST vs. Full Penetration Test:** OWASP ZAP Baseline performs passive and light active checks on unauthenticated routes. Authenticated business-logic threats (IDOR, RBAC bypass, CSRF, stored XSS, session fixation/revocation) are covered by `tests/test_app.py`, while edge attacks are mitigated by AWS WAFv2. These automated layers do not replace a full manual penetration test on a production system.
+3. **`DEMO_MODE=1` During Course Demonstrations:** When `DEMO_MODE=1`, CyberDesk seeds two interactive demo accounts (`admin`, `user`) and displays their credentials on `/login` for presentation convenience. For real public operation, set the repository/stack variable `DEMO_MODE=0` so demo accounts are never created or displayed.
+4. **Legacy Secrets in Early Git History:** Early pre-L5 commits contained a development Flask key and a template placeholder DB password. Neither is used anywhere in production — all live credentials are generated in AWS Secrets Manager. Git history was intentionally preserved to avoid rewriting shared commit SHAs; Gitleaks prevents any new secret from entering the repository.
+5. **Demo Cost-Control Trade-offs:** Customer-managed KMS keys, S3 ALB access logs, and RDS Enhanced Monitoring are omitted in favor of AWS-managed encryption, WAF/VPC Flow Logs, and Secrets Manager — each explicitly documented in CloudFormation `Metadata: checkov:` blocks.

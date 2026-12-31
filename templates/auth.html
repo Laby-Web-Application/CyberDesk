@@ -91,6 +91,9 @@
               {{ icon('eye') }}
             </button>
           </div>
+          {% if mode=='register' %}
+            <small>{{ t('auth.password_hint') }}</small>
+          {% endif %}
         </div>
 
         {# Password confirmation field shown only during account creation. #}

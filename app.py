@@ -484,6 +484,26 @@ def report_values():
     return (title, description, severity), None
 
 
+def password_meets_policy(password):
+    """Return True if `password` satisfies length (10–128) and character-class rules."""
+    return (
+        10 <= len(password) <= 128
+        and any(c.islower() for c in password)
+        and any(c.isupper() for c in password)
+        and any(c.isdigit() for c in password)
+        and any(not c.isalnum() and not c.isspace() for c in password)
+    )
+
+
+def password_error(password):
+    """Validate a new password and return a localized error string, or None if valid."""
+    if not 10 <= len(password) <= 128:
+        return t('flash.reg_password_len')
+    if not password_meets_policy(password):
+        return t('flash.password_complexity')
+    return None
+
+
 # ==============================================================================
 # 4. FLASK APPLICATION FACTORY, MIDDLEWARE & HEALTH CHECK
 # ==============================================================================
@@ -510,6 +530,9 @@ def create_app(test_config=None):
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE') == '1',
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
+        # Hard upper bound on a single server-side session regardless of activity
+        # (defense-in-depth alongside the 2-hour idle timeout above).
+        SESSION_ABSOLUTE_LIFETIME=timedelta(hours=24),
         # Reject any HTTP request body larger than 64 KB (HTTP 413) to prevent DoS.
         MAX_CONTENT_LENGTH=65536,
     )
@@ -541,6 +564,28 @@ def create_app(test_config=None):
             pass
         app.config['SECRET_KEY'] = keyfile.read_text().strip()
 
+    def session_cutoffs():
+        """Return UTC `(idle_cutoff, absolute_cutoff)` timestamps for active sessions.
+
+        Formatted as `YYYY-MM-DD HH:MM:SS` UTC so comparisons work identically against
+        both PostgreSQL `TIMESTAMP` (session timezone UTC) and SQLite `CURRENT_TIMESTAMP`.
+        """
+        now = datetime.now(timezone.utc)
+        idle_ttl = app.config['PERMANENT_SESSION_LIFETIME']
+        abs_ttl = app.config['SESSION_ABSOLUTE_LIFETIME']
+        return (
+            (now - idle_ttl).strftime('%Y-%m-%d %H:%M:%S'),
+            (now - abs_ttl).strftime('%Y-%m-%d %H:%M:%S'),
+        )
+
+    def prune_stale_sessions(db):
+        """Delete revoked or expired rows from `user_sessions` to prevent table bloat."""
+        idle_cutoff, abs_cutoff = session_cutoffs()
+        db.execute(
+            'DELETE FROM user_sessions WHERE revoked=TRUE OR last_seen < %s OR created_at < %s',
+            (idle_cutoff, abs_cutoff),
+        )
+
     # --------------------------------------------------------------------------
     # GLOBAL PRE-REQUEST SECURITY GATEKEEPER
     # --------------------------------------------------------------------------
@@ -563,18 +608,21 @@ def create_app(test_config=None):
 
         # 2. Live Identity, Role & Server-Side Session Lookup:
         #    Never trust a `role` stored in a cookie. Both `user_id` and opaque
-        #    `sid` must match an active (non-revoked) row in `user_sessions` joined
-        #    with `users`, so role changes, account deletions, or remote session
-        #    revocations take effect immediately on the very next request.
-        if session.get('user_id') and session.get('sid'): 
+        #    `sid` must match an active (non-revoked, non-expired) row in
+        #    `user_sessions` joined with `users`, so role changes, idle/absolute
+        #    timeouts, account deletions, or remote revocations take effect
+        #    immediately on the very next request.
+        if session.get('user_id') and session.get('sid'):
             ip = (request.remote_addr or 'unknown')[:64]
             ua = (request.headers.get('User-Agent', 'unknown'))[:255]
+            idle_cutoff, abs_cutoff = session_cutoffs()
             with database() as db:
                 row = db.one(
                     'SELECT s.ip, s.user_agent, u.id, u.username, u.role '
                     'FROM user_sessions s JOIN users u ON u.id = s.user_id '
-                    'WHERE s.id=%s AND s.user_id=%s AND s.revoked=FALSE',
-                    (session['sid'], session['user_id']),
+                    'WHERE s.id=%s AND s.user_id=%s AND s.revoked=FALSE '
+                    'AND s.last_seen >= %s AND s.created_at >= %s',
+                    (session['sid'], session['user_id'], idle_cutoff, abs_cutoff),
                 )
                 if row:
                     g.user = {'id': row['id'], 'username': row['username'], 'role': row['role']}
@@ -588,7 +636,7 @@ def create_app(test_config=None):
                         (ip, ua, session['sid']),
                     )
                 else:
-                    # Session was revoked or user was deleted; drop the stale cookie.
+                    # Session was revoked, expired, or user was deleted; drop the stale cookie.
                     session.clear()
         elif session.get('user_id'):
             # Legacy/incomplete cookie without a server-side `sid`; force re-login.
@@ -797,23 +845,57 @@ def create_app(test_config=None):
     # 6. AUTHENTICATION (REGISTER, LOGIN WITH RATE LIMITING, LOGOUT)
     # ==========================================================================
 
+    def record_rate_limit(db, key, now, limit, window=900):
+        """Increment a rate-limit bucket in `login_attempts` and lock it when `limit` is reached."""
+        db.execute(
+            'INSERT INTO login_attempts (key,attempts,last_attempt,blocked_until) VALUES (%s,1,%s,0) '
+            'ON CONFLICT (key) DO UPDATE SET '
+            'attempts=CASE WHEN login_attempts.last_attempt < %s THEN 1 ELSE login_attempts.attempts+1 END, '
+            'last_attempt=%s',
+            (key, now, now - window, now),
+        )
+        db.execute(
+            'UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s',
+            (now + window, key, limit),
+        )
+
     @app.route('/register', methods=['GET', 'POST'])
     def register():
-        """Create a new standard (user) account with server-side validation."""
+        """Create a new standard (user) account with server-side validation and IP rate limiting."""
         if g.user:
             return redirect(url_for('index'))
         if request.method == 'POST':
             username = request.form.get('username', '').strip().lower()
             password = request.form.get('password', '')
-            error = None
-            if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username):
-                error = t('flash.reg_username')
-            elif not 10 <= len(password) <= 128:
-                error = t('flash.reg_password_len')
-            elif password != request.form.get('confirm_password', ''):
-                error = t('flash.reg_password_match')
-            if not error:
-                with database() as db:
+            now = int(time.time())
+            ip = request.remote_addr or 'unknown'
+            reg_key = hashlib.sha256(f'register:{ip}'.encode()).hexdigest()
+
+            with database() as db:
+                if secrets.randbelow(20) == 0:
+                    db.execute('DELETE FROM login_attempts WHERE last_attempt < %s AND blocked_until < %s', (now - 900, now))
+                    prune_stale_sessions(db)
+
+                attempt = db.one('SELECT * FROM login_attempts WHERE key=%s', (reg_key,))
+                if attempt and attempt['blocked_until'] > now:
+                    audit(db, 'Blokada rejestracji', detail=f'IP: {ip}', actor=username[:50] or 'anonim')
+                    flash(t('flash.reg_locked'), 'danger')
+                    response = app.make_response((render_template('auth.html', mode='register'), 429))
+                    response.headers['Retry-After'] = str(attempt['blocked_until'] - now)
+                    return response
+
+                # Count every registration attempt (valid or invalid) against the per-IP bucket
+                # to deter account spam, username enumeration, and scrypt CPU exhaustion.
+                record_rate_limit(db, reg_key, now, limit=10)
+
+                error = None
+                if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username):
+                    error = t('flash.reg_username')
+                elif (pw_error := password_error(password)):
+                    error = pw_error
+                elif password != request.form.get('confirm_password', ''):
+                    error = t('flash.reg_password_match')
+                if not error:
                     # Mass-Assignment Defense: role is hardcoded to 'user' in SQL,
                     # ignoring any `role=admin` field an attacker might inject in POST data.
                     # ON CONFLICT DO NOTHING works with `users_username_lower` to block
@@ -856,11 +938,13 @@ def create_app(test_config=None):
                 (hashlib.sha256(f'ip:{ip}'.encode()).hexdigest(), 30),
             ]
             with database() as db:
-                # Probabilistic Pruning: On ~5% of login attempts, purge expired rows
-                # using the `login_attempts_last_attempt` index so bot sprays don't
-                # bloat the table indefinitely. Uses `secrets` so Bandit SAST stays happy.
+                # Probabilistic Pruning: On ~5% of login attempts, purge expired
+                # rate-limit and stale session rows using their indexes so bot
+                # sprays and old logins don't bloat the tables indefinitely.
+                # Uses `secrets` so Bandit SAST stays happy.
                 if secrets.randbelow(20) == 0:
                     db.execute('DELETE FROM login_attempts WHERE last_attempt < %s AND blocked_until < %s', (now - 900, now))
+                    prune_stale_sessions(db)
 
                 # Check if either bucket is currently locked out (HTTP 429).
                 for key, limit in buckets:
@@ -878,15 +962,7 @@ def create_app(test_config=None):
                 valid = len(password) <= 128 and check_password_hash(user['password'] if user else dummy_hash, password)
                 if not user or not valid:
                     for key, limit in buckets:
-                        # Increment counter (or reset to 1 if the previous attempt was >15 min ago).
-                        db.execute(
-                            'INSERT INTO login_attempts (key,attempts,last_attempt,blocked_until) VALUES (%s,1,%s,0) '
-                            'ON CONFLICT (key) DO UPDATE SET '
-                            'attempts=CASE WHEN login_attempts.last_attempt < %s THEN 1 ELSE login_attempts.attempts+1 END, '
-                            'last_attempt=%s',
-                            (key, now, now - 900, now),
-                        )
-                        db.execute('UPDATE login_attempts SET blocked_until=%s WHERE key=%s AND attempts >= %s', (now + 900, key, limit))
+                        record_rate_limit(db, key, now, limit)
                     # Audit failed credential checks with source IP (never log passwords).
                     audit(db, 'Nieudane logowanie', detail=f'IP: {ip}', actor=username or 'anonim')
                     flash(t('flash.login_invalid'), 'danger')
@@ -933,25 +1009,29 @@ def create_app(test_config=None):
     @app.get('/sessions')
     @login_required
     def active_sessions():
-        """Display active (non-revoked) sessions.
+        """Display active (non-revoked, non-expired) sessions.
 
         - Regular users see only their own devices/sessions.
         - Admins see the 100 most recently active sessions across all users
           for centralized incident response.
         """
+        idle_cutoff, abs_cutoff = session_cutoffs()
         with database() as db:
             if is_admin():
                 rows = db.all(
                     'SELECT s.*, u.username FROM user_sessions s '
                     'JOIN users u ON u.id = s.user_id '
-                    'WHERE s.revoked=FALSE ORDER BY s.last_seen DESC LIMIT 100'
+                    'WHERE s.revoked=FALSE AND s.last_seen >= %s AND s.created_at >= %s '
+                    'ORDER BY s.last_seen DESC LIMIT 100',
+                    (idle_cutoff, abs_cutoff),
                 )
             else:
                 rows = db.all(
                     'SELECT s.*, u.username FROM user_sessions s '
                     'JOIN users u ON u.id = s.user_id '
-                    'WHERE s.user_id=%s AND s.revoked=FALSE ORDER BY s.last_seen DESC',
-                    (g.user['id'],),
+                    'WHERE s.user_id=%s AND s.revoked=FALSE AND s.last_seen >= %s AND s.created_at >= %s '
+                    'ORDER BY s.last_seen DESC',
+                    (g.user['id'], idle_cutoff, abs_cutoff),
                 )
         current_sid = session.get('sid')
         has_other_sessions = any(r['id'] != current_sid for r in rows)
@@ -974,17 +1054,20 @@ def create_app(test_config=None):
         token validation in `protect_request()`.
         """
         current_sid = session.get('sid')
+        idle_cutoff, abs_cutoff = session_cutoffs()
         with database() as db:
             if is_admin():
                 cur = db.execute(
-                    'UPDATE user_sessions SET revoked=TRUE WHERE revoked=FALSE AND id<>%s',
-                    (current_sid,),
+                    'UPDATE user_sessions SET revoked=TRUE '
+                    'WHERE revoked=FALSE AND last_seen >= %s AND created_at >= %s AND id<>%s',
+                    (idle_cutoff, abs_cutoff, current_sid),
                 )
                 scope = 'all users'
             else:
                 cur = db.execute(
-                    'UPDATE user_sessions SET revoked=TRUE WHERE user_id=%s AND revoked=FALSE AND id<>%s',
-                    (g.user['id'], current_sid),
+                    'UPDATE user_sessions SET revoked=TRUE '
+                    'WHERE user_id=%s AND revoked=FALSE AND last_seen >= %s AND created_at >= %s AND id<>%s',
+                    (g.user['id'], idle_cutoff, abs_cutoff, current_sid),
                 )
                 scope = 'own account'
             revoked_count = cur.rowcount or 0
@@ -1014,6 +1097,60 @@ def create_app(test_config=None):
             audit(db, 'Unieważniono sesję', detail=f"IP: {row['ip']}")
         flash(t('flash.session_revoked'), 'info')
         return redirect(url_for('active_sessions'))
+
+    @app.route('/account/password', methods=['GET', 'POST'])
+    @login_required
+    def change_password():
+        """Allow an authenticated user to rotate their password and revoke other sessions.
+
+        Security guarantees:
+          - Requires the current password (capped at 128 chars before hashing to prevent CPU DoS).
+          - Enforces the same 10–128 char policy as registration and blocks reusing the current password.
+          - Automatically revokes all other active `user_sessions` for this user (keeping `current_sid`).
+          - Rotates the session's anti-CSRF token and writes an `audit_events` record.
+        """
+        if request.method == 'POST':
+            current_password = request.form.get('current_password', '')
+            new_password = request.form.get('new_password', '')
+            confirm_password = request.form.get('confirm_password', '')
+            ip = (request.remote_addr or 'unknown')[:64]
+
+            with database() as db:
+                user = db.one('SELECT id, password FROM users WHERE id=%s', (g.user['id'],))
+                valid_current = bool(user and len(current_password) <= 128 and check_password_hash(user['password'], current_password))
+                error = None
+                if not valid_current:
+                    error = t('flash.password_current_invalid')
+                elif (pw_error := password_error(new_password)):
+                    error = pw_error
+                elif new_password != confirm_password:
+                    error = t('flash.reg_password_match')
+                elif new_password == current_password:
+                    error = t('flash.password_same')
+
+                if error:
+                    flash(error, 'danger')
+                    return render_template('password.html'), 400
+
+                current_sid = session.get('sid')
+                idle_cutoff, abs_cutoff = session_cutoffs()
+                db.execute('UPDATE users SET password=%s WHERE id=%s', (generate_password_hash(new_password), g.user['id']))
+                cur = db.execute(
+                    'UPDATE user_sessions SET revoked=TRUE '
+                    'WHERE user_id=%s AND revoked=FALSE AND last_seen >= %s AND created_at >= %s AND id<>%s',
+                    (g.user['id'], idle_cutoff, abs_cutoff, current_sid),
+                )
+                revoked_count = cur.rowcount or 0
+                audit(db, 'Zmieniono hasło', detail=f'IP: {ip}')
+
+            # Rotate anti-CSRF token after credential change.
+            session['_csrf'] = secrets.token_urlsafe(32)
+            if revoked_count:
+                flash(t('flash.password_changed_sessions', count=revoked_count), 'success')
+            else:
+                flash(t('flash.password_changed'), 'success')
+            return redirect(url_for('active_sessions'))
+        return render_template('password.html')
     
     # ==========================================================================
     # 7. REPORT CRUD & ADMIN MODERATION
@@ -1188,8 +1325,10 @@ def create_app(test_config=None):
     def admin_command(username, password):
         """CLI: create an administrator account when DEMO_MODE=0."""
         username = username.strip().lower()
-        if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username) or not 10 <= len(password) <= 128:
-            raise click.ClickException('Nieprawidłowy login lub długość hasła (10–128 znaków).')
+        if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username) or not password_meets_policy(password):
+            raise click.ClickException(
+                'Nieprawidłowy login lub hasło (10–128 znaków, wielka i mała litera, cyfra oraz znak specjalny).'
+            )
         with database() as db:
             cur = db.execute("INSERT INTO users (username,password,role) VALUES (%s,%s,'admin') ON CONFLICT DO NOTHING", (username, generate_password_hash(password)))
             if not cur.rowcount:

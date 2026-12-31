@@ -119,9 +119,13 @@ def test_registration_hash_and_fixed_user_role(app, client):
     ('aa', 'LongPassword!2026'),        # Username too short (< 3 chars)
     ('bad name', 'LongPassword!2026'),  # Invalid space character
     ('valid', 'short'),                 # Password too short (< 10 chars)
+    ('valid', 'lowercase1!only'),       # Missing uppercase letter
+    ('valid', 'UPPERCASE1!ONLY'),       # Missing lowercase letter
+    ('valid', 'NoDigitsHere!!'),        # Missing digit
+    ('valid', 'NoSpecialChar123'),      # Missing special character
 ])
 def test_registration_validation(client, name, password):
-    """Server-side validation rejects invalid usernames and short passwords with HTTP 400."""
+    """Server-side validation rejects invalid usernames, short passwords, and weak passwords with HTTP 400."""
     assert register(client, name, password).status_code == 400
 
 
@@ -495,3 +499,152 @@ def test_revoke_all_other_sessions_admin_scope(app, client):
     assert audit_page.status_code == 200
     assert 'All other sessions revoked' in audit_page.text
     assert '2 (all users)' in audit_page.text
+
+
+def test_session_server_side_idle_and_absolute_expiration(app, client):
+    """Server-side idle and absolute timeouts invalidate sessions, hide them from /sessions, and exclude them from revoke-all."""
+    # 1. Sign in user on two sessions (one will expire via idle TTL, one via absolute TTL) + admin to observe.
+    assert login(client).status_code == 302
+    with client.session_transaction() as sess:
+        idle_sid = sess['sid']
+
+    abs_client = app.test_client()
+    assert login(abs_client).status_code == 302
+    with abs_client.session_transaction() as sess:
+        abs_sid = sess['sid']
+
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    # Backdate `last_seen` beyond idle TTL (2h) on `idle_sid`, and `created_at` beyond absolute TTL (24h) on `abs_sid`.
+    with app.app_context(), database() as db:
+        db.execute("UPDATE user_sessions SET last_seen='2020-01-01 00:00:00' WHERE id=%s", (idle_sid,))
+        db.execute("UPDATE user_sessions SET created_at='2020-01-01 00:00:00' WHERE id=%s", (abs_sid,))
+
+    # 2. Both expired sessions are immediately rejected and their cookies cleared.
+    assert client.get('/my-reports').status_code == 302
+    with client.session_transaction() as sess:
+        assert 'user_id' not in sess and 'sid' not in sess
+
+    assert abs_client.get('/my-reports').status_code == 302
+    with abs_client.session_transaction() as sess:
+        assert 'user_id' not in sess and 'sid' not in sess
+
+    # 3. Admin's /sessions list hides both expired sessions, and revoke-all reports none to terminate.
+    sessions_html = admin_client.get('/sessions').text
+    assert 'disabled title="No other active sessions to terminate"' in sessions_html
+    assert post(admin_client, '/sessions/revoke-all').status_code == 302
+    assert 'No other active sessions to terminate.' in admin_client.get('/sessions').text
+
+
+def test_stale_session_pruning_on_login(app, client, monkeypatch):
+    """Probabilistic pruning on login removes revoked and expired rows while keeping active sessions."""
+    # Create an active session, a revoked session, an idle-expired session, and an absolute-expired session.
+    active_client = app.test_client()
+    assert login(active_client).status_code == 302
+    with active_client.session_transaction() as sess:
+        active_sid = sess['sid']
+
+    revoked_client = app.test_client()
+    assert login(revoked_client).status_code == 302
+    with revoked_client.session_transaction() as sess:
+        revoked_sid = sess['sid']
+    assert post(revoked_client, '/logout').status_code == 302
+
+    idle_client = app.test_client()
+    assert login(idle_client).status_code == 302
+    with idle_client.session_transaction() as sess:
+        idle_sid = sess['sid']
+
+    abs_client = app.test_client()
+    assert login(abs_client).status_code == 302
+    with abs_client.session_transaction() as sess:
+        abs_sid = sess['sid']
+
+    with app.app_context(), database() as db:
+        db.execute("UPDATE user_sessions SET last_seen='2020-01-01 00:00:00' WHERE id=%s", (idle_sid,))
+        db.execute("UPDATE user_sessions SET created_at='2020-01-01 00:00:00' WHERE id=%s", (abs_sid,))
+
+    # Force probabilistic pruning to fire on the next login attempt.
+    monkeypatch.setattr('app.secrets.randbelow', lambda _n: 0)
+    assert login(client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    with client.session_transaction() as sess:
+        new_admin_sid = sess['sid']
+
+    with app.app_context(), database() as db:
+        remaining = {row['id'] for row in db.all('SELECT id FROM user_sessions')}
+    assert remaining == {active_sid, new_admin_sid}
+    assert revoked_sid not in remaining and idle_sid not in remaining and abs_sid not in remaining
+
+
+def test_change_password_validation_session_invalidation_and_audit(app, client):
+    """Self-service password change enforces auth/CSRF/validation, revokes other sessions, rotates CSRF, and audits."""
+    # Unauthenticated access is blocked; missing CSRF on POST returns 400.
+    assert client.get('/account/password').status_code == 302
+    assert client.post('/account/password', data={}).status_code == 400
+
+    # Sign in regular user on two devices, plus admin on a separate client.
+    assert login(client).status_code == 302
+    other_device = app.test_client()
+    assert login(other_device).status_code == 302
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    assert client.get('/account/password').status_code == 200
+    with client.session_transaction() as sess:
+        old_csrf = sess['_csrf']
+
+    # Validation failures return HTTP 400 without changing the password or revoking other sessions.
+    for payload in (
+        {'current_password': 'WrongPassword!1', 'new_password': 'NewStrongPass!2026', 'confirm_password': 'NewStrongPass!2026'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'short', 'confirm_password': 'short'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'WeakPassword1234', 'confirm_password': 'WeakPassword1234'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'NewStrongPass!2026', 'confirm_password': 'DifferentPass!2026'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'CyberDeskUser!2026', 'confirm_password': 'CyberDeskUser!2026'},
+    ):
+        assert post(client, '/account/password', payload).status_code == 400
+    assert other_device.get('/my-reports').status_code == 200
+
+    # Valid password change succeeds, redirects to /sessions, rotates CSRF, and revokes other_device only.
+    res = post(client, '/account/password', {
+        'current_password': 'CyberDeskUser!2026',
+        'new_password': 'NewStrongPass!2026',
+        'confirm_password': 'NewStrongPass!2026',
+    })
+    assert res.status_code == 302
+    assert res.headers['Location'].endswith('/sessions')
+
+    with client.session_transaction() as sess:
+        assert sess['_csrf'] != old_csrf
+
+    # Current session stays signed in, other_device is immediately revoked, admin is unaffected.
+    sessions_html = client.get('/sessions').text
+    assert 'Password updated. Terminated 1 other active session(s).' in sessions_html
+    assert other_device.get('/my-reports').status_code == 302
+    assert admin_client.get('/sessions').status_code == 200
+
+    # Old password no longer authenticates; new password does.
+    fresh_client = app.test_client()
+    assert login(fresh_client, 'user', 'CyberDeskUser!2026').status_code == 401
+    assert login(fresh_client, 'user', 'NewStrongPass!2026').status_code == 302
+
+    # Audit log records the password change.
+    assert 'Password changed' in admin_client.get('/admin/audit').text
+
+
+def test_registration_rate_limit(app, client):
+    """10 registration attempts per IP trigger HTTP 429 with `Retry-After` and an audit event; clearing restores registration."""
+    for _ in range(10):
+        assert register(client, 'aa', 'short').status_code == 400
+
+    # 11th attempt (even with valid credentials) is locked out before creating the account.
+    locked = register(client, 'newuser', 'LongPassword!2026')
+    assert locked.status_code == 429 and int(locked.headers['Retry-After']) > 0
+    with app.app_context(), database() as db:
+        assert db.one('SELECT id FROM users WHERE username=%s', ('newuser',)) is None
+        assert db.one("SELECT COUNT(*) AS n FROM audit_events WHERE event='Blokada rejestracji'")['n'] == 1
+
+    # Clearing the rate-limit window restores registration.
+    with app.app_context(), database() as db:
+        db.execute('UPDATE login_attempts SET blocked_until=0,last_attempt=0')
+    assert register(client, 'newuser', 'LongPassword!2026').status_code == 302
