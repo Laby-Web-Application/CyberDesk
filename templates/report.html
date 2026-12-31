@@ -162,6 +162,19 @@
             {{ icon('edit') }} {{ t('report.edit_btn') }}
           </a>
         {% endif %}
+
+        {# Authors can withdraw/delete their own unapproved drafts before publication. #}
+        {% if can_withdraw %}
+          <form method="post"
+                action="{{ url_for('delete_report', report_id=report.id) }}"
+                class="delete-form"
+                data-confirm="{{ t('report.withdraw_confirm') }}">
+            {{ csrf() }}
+            <button class="button button-danger-light full-width">
+              {{ icon('trash') }} {{ t('report.withdraw_btn') }}
+            </button>
+          </form>
+        {% endif %}
       </section>
 
       {# Admin-only moderation panel (server-side protected by `@admin_required`). #}
