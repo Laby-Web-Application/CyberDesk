@@ -387,8 +387,10 @@ def test_session_monitoring_revocation_and_anomaly(app, client):
     with client.session_transaction() as sess:
         sid = sess['sid']
 
-    # 2. Reusing the session cookie with a different User-Agent triggers an audit event.
+    # 2. Reusing the session cookie with a different User-Agent (and then a different IP)
+    #    triggers distinct, actionable audit log details instead of a misleading `IP -> IP`.
     assert client.get('/my-reports', headers={'User-Agent': 'EvilBot/1.0'}).status_code == 200
+    assert client.get('/my-reports', headers={'User-Agent': 'EvilBot/1.0'}, environ_base={'REMOTE_ADDR': '198.51.100.7'}).status_code == 200
 
     # 3. Admin remotely revokes the user's session via the kill-switch endpoint.
     admin_client = app.test_client()
@@ -396,9 +398,12 @@ def test_session_monitoring_revocation_and_anomaly(app, client):
     assert post(admin_client, f'/sessions/{sid}/revoke').status_code == 302
 
     # 4. The revoked cookie is immediately rejected (redirected to `/login`)
-    #    and the anomaly event is visible in the admin audit log.
+    #    and both anomaly details (UA-only and IP-only) are visible in the audit log.
     assert client.get('/my-reports').status_code == 302
-    assert 'Session IP/UA changed' in admin_client.get('/admin/audit').text
+    audit_text = admin_client.get('/admin/audit').text
+    assert 'Session IP/UA changed' in audit_text
+    assert 'UA:' in audit_text and 'EvilBot/1.0' in audit_text
+    assert 'IP: 127.0.0.1 -&gt; 198.51.100.7' in audit_text
 
 
 def test_default_english_and_polish_language_toggle(client):
