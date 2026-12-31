@@ -752,3 +752,27 @@ def test_audit_log_filtering_and_pagination(app, client):
     by_detail = client.get('/admin/audit?q=198.51.100.15')
     assert 'Total events: 1' in by_detail.text
     assert 'Total events: 0' in client.get('/admin/audit?q=%25').text
+
+
+def test_login_next_redirect_and_open_redirect_defense(app, client):
+    """Protected GET routes preserve `?next=` through login, while external open-redirect targets fall back to `/`."""
+    # 1. Protected GET redirects to `/login?next=...` and renders the hidden `next` field.
+    res = client.get('/my-reports?severity=Wysoka')
+    assert res.status_code == 302
+    assert res.headers['Location'].startswith('/login?next=')
+    login_page = client.get(res.headers['Location'])
+    assert 'name="next"' in login_page.text and '/my-reports?severity=Wysoka' in login_page.text
+
+    # 2. Failed login preserves `next` in the re-rendered form, and successful login redirects to it.
+    bad = post(client, '/login', {'username': 'user', 'password': 'wrong', 'next': '/my-reports?severity=Wysoka'})
+    assert bad.status_code == 401 and '/my-reports?severity=Wysoka' in bad.text
+    ok = post(client, '/login', {'username': 'user', 'password': 'CyberDeskUser!2026', 'next': '/my-reports?severity=Wysoka'})
+    assert ok.status_code == 302
+    assert ok.headers['Location'] == '/my-reports?severity=Wysoka'
+
+    # 3. External/protocol-relative `next` values are blocked and fall back to `/`.
+    for evil in ('https://evil.example/phish', '//evil.example/phish', '/\\evil.example'):
+        fresh = app.test_client()
+        res_evil = post(fresh, '/login', {'username': 'user', 'password': 'CyberDeskUser!2026', 'next': evil})
+        assert res_evil.status_code == 302
+        assert res_evil.headers['Location'] == '/'

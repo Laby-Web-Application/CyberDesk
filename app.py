@@ -436,11 +436,13 @@ def safe_next_url(target):
 
 
 def login_required(view):
-    """Route decorator: redirects unauthenticated visitors to `/login`."""
+    """Route decorator: redirects unauthenticated visitors to `/login`, preserving GET `next`."""
     @functools.wraps(view)
     def wrapped(*args, **kwargs):
         if not g.user:
             flash(t('flash.login_required'), 'warning')
+            if request.method == 'GET':
+                return redirect(url_for('login', next=request.full_path.rstrip('?')))
             return redirect(url_for('login'))
         return view(*args, **kwargs)
     return wrapped
@@ -996,8 +998,9 @@ def create_app(test_config=None):
     @app.route('/login', methods=['GET', 'POST'])
     def login():
         """Authenticate user with dual-bucket rate limiting and session registration."""
+        next_url = request.form.get('next') if request.method == 'POST' else request.args.get('next', '')
         if g.user:
-            return redirect(url_for('index'))
+            return redirect(safe_next_url(next_url))
         if request.method == 'POST':
             username = request.form.get('username', '').strip().lower()[:50]
             password = request.form.get('password', '')
@@ -1028,7 +1031,7 @@ def create_app(test_config=None):
                         # Audit brute-force lockouts so admins can spot targeted attacks.
                         audit(db, 'Blokada logowania', detail=f'IP: {ip}', actor=username or 'anonim')
                         flash(t('flash.login_locked'), 'danger')
-                        response = app.make_response((render_template('auth.html', mode='login'), 429))
+                        response = app.make_response((render_template('auth.html', mode='login', next_url=next_url), 429))
                         response.headers['Retry-After'] = str(attempt['blocked_until'] - now)
                         return response
 
@@ -1041,7 +1044,7 @@ def create_app(test_config=None):
                     # Audit failed credential checks with source IP (never log passwords).
                     audit(db, 'Nieudane logowanie', detail=f'IP: {ip}', actor=username or 'anonim')
                     flash(t('flash.login_invalid'), 'danger')
-                    return render_template('auth.html', mode='login'), 401
+                    return render_template('auth.html', mode='login', next_url=next_url), 401
 
                 # Successful login: clear the per-account+IP failure counter and
                 # register a server-side session for monitoring and remote revocation.
@@ -1062,8 +1065,8 @@ def create_app(test_config=None):
             session.permanent = True
             csrf_token()
             flash(t('flash.login_success'), 'success')
-            return redirect(url_for('index'))
-        return render_template('auth.html', mode='login')
+            return redirect(safe_next_url(next_url))
+        return render_template('auth.html', mode='login', next_url=next_url)
 
     @app.post('/logout')
     def logout():
