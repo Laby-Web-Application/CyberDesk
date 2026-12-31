@@ -99,6 +99,9 @@
         <a class="{{ 'active' if request.endpoint=='active_sessions' }}" href="{{ url_for('active_sessions') }}">
           {{ icon('shield') }}<span>{{ t('nav.active_sessions') }}</span>
         </a>
+        <a class="{{ 'active' if request.endpoint=='change_password' }}" href="{{ url_for('change_password') }}">
+          {{ icon('lock') }}<span>{{ t('nav.change_password') }}</span>
+        </a>
       {% endif %}
 
       {# Admin-only links: `admin` is injected globally by app.py's context_processor.

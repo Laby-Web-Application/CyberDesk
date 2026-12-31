@@ -484,6 +484,26 @@ def report_values():
     return (title, description, severity), None
 
 
+def password_meets_policy(password):
+    """Return True if `password` satisfies length (10–128) and character-class rules."""
+    return (
+        10 <= len(password) <= 128
+        and any(c.islower() for c in password)
+        and any(c.isupper() for c in password)
+        and any(c.isdigit() for c in password)
+        and any(not c.isalnum() and not c.isspace() for c in password)
+    )
+
+
+def password_error(password):
+    """Validate a new password and return a localized error string, or None if valid."""
+    if not 10 <= len(password) <= 128:
+        return t('flash.reg_password_len')
+    if not password_meets_policy(password):
+        return t('flash.password_complexity')
+    return None
+
+
 # ==============================================================================
 # 4. FLASK APPLICATION FACTORY, MIDDLEWARE & HEALTH CHECK
 # ==============================================================================
@@ -836,8 +856,8 @@ def create_app(test_config=None):
             error = None
             if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username):
                 error = t('flash.reg_username')
-            elif not 10 <= len(password) <= 128:
-                error = t('flash.reg_password_len')
+            elif (pw_error := password_error(password)):
+                error = pw_error
             elif password != request.form.get('confirm_password', ''):
                 error = t('flash.reg_password_match')
             if not error:
@@ -1051,6 +1071,60 @@ def create_app(test_config=None):
             audit(db, 'Unieważniono sesję', detail=f"IP: {row['ip']}")
         flash(t('flash.session_revoked'), 'info')
         return redirect(url_for('active_sessions'))
+
+    @app.route('/account/password', methods=['GET', 'POST'])
+    @login_required
+    def change_password():
+        """Allow an authenticated user to rotate their password and revoke other sessions.
+
+        Security guarantees:
+          - Requires the current password (capped at 128 chars before hashing to prevent CPU DoS).
+          - Enforces the same 10–128 char policy as registration and blocks reusing the current password.
+          - Automatically revokes all other active `user_sessions` for this user (keeping `current_sid`).
+          - Rotates the session's anti-CSRF token and writes an `audit_events` record.
+        """
+        if request.method == 'POST':
+            current_password = request.form.get('current_password', '')
+            new_password = request.form.get('new_password', '')
+            confirm_password = request.form.get('confirm_password', '')
+            ip = (request.remote_addr or 'unknown')[:64]
+
+            with database() as db:
+                user = db.one('SELECT id, password FROM users WHERE id=%s', (g.user['id'],))
+                valid_current = bool(user and len(current_password) <= 128 and check_password_hash(user['password'], current_password))
+                error = None
+                if not valid_current:
+                    error = t('flash.password_current_invalid')
+                elif (pw_error := password_error(new_password)):
+                    error = pw_error
+                elif new_password != confirm_password:
+                    error = t('flash.reg_password_match')
+                elif new_password == current_password:
+                    error = t('flash.password_same')
+
+                if error:
+                    flash(error, 'danger')
+                    return render_template('password.html'), 400
+
+                current_sid = session.get('sid')
+                idle_cutoff, abs_cutoff = session_cutoffs()
+                db.execute('UPDATE users SET password=%s WHERE id=%s', (generate_password_hash(new_password), g.user['id']))
+                cur = db.execute(
+                    'UPDATE user_sessions SET revoked=TRUE '
+                    'WHERE user_id=%s AND revoked=FALSE AND last_seen >= %s AND created_at >= %s AND id<>%s',
+                    (g.user['id'], idle_cutoff, abs_cutoff, current_sid),
+                )
+                revoked_count = cur.rowcount or 0
+                audit(db, 'Zmieniono hasło', detail=f'IP: {ip}')
+
+            # Rotate anti-CSRF token after credential change.
+            session['_csrf'] = secrets.token_urlsafe(32)
+            if revoked_count:
+                flash(t('flash.password_changed_sessions', count=revoked_count), 'success')
+            else:
+                flash(t('flash.password_changed'), 'success')
+            return redirect(url_for('active_sessions'))
+        return render_template('password.html')
     
     # ==========================================================================
     # 7. REPORT CRUD & ADMIN MODERATION
@@ -1225,8 +1299,10 @@ def create_app(test_config=None):
     def admin_command(username, password):
         """CLI: create an administrator account when DEMO_MODE=0."""
         username = username.strip().lower()
-        if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username) or not 10 <= len(password) <= 128:
-            raise click.ClickException('Nieprawidłowy login lub długość hasła (10–128 znaków).')
+        if not re.fullmatch(r'[a-z0-9_.-]{3,50}', username) or not password_meets_policy(password):
+            raise click.ClickException(
+                'Nieprawidłowy login lub hasło (10–128 znaków, wielka i mała litera, cyfra oraz znak specjalny).'
+            )
         with database() as db:
             cur = db.execute("INSERT INTO users (username,password,role) VALUES (%s,%s,'admin') ON CONFLICT DO NOTHING", (username, generate_password_hash(password)))
             if not cur.rowcount:

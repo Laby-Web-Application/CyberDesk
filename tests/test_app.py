@@ -119,9 +119,13 @@ def test_registration_hash_and_fixed_user_role(app, client):
     ('aa', 'LongPassword!2026'),        # Username too short (< 3 chars)
     ('bad name', 'LongPassword!2026'),  # Invalid space character
     ('valid', 'short'),                 # Password too short (< 10 chars)
+    ('valid', 'lowercase1!only'),       # Missing uppercase letter
+    ('valid', 'UPPERCASE1!ONLY'),       # Missing lowercase letter
+    ('valid', 'NoDigitsHere!!'),        # Missing digit
+    ('valid', 'NoSpecialChar123'),      # Missing special character
 ])
 def test_registration_validation(client, name, password):
-    """Server-side validation rejects invalid usernames and short passwords with HTTP 400."""
+    """Server-side validation rejects invalid usernames, short passwords, and weak passwords with HTTP 400."""
     assert register(client, name, password).status_code == 400
 
 
@@ -571,3 +575,58 @@ def test_stale_session_pruning_on_login(app, client, monkeypatch):
         remaining = {row['id'] for row in db.all('SELECT id FROM user_sessions')}
     assert remaining == {active_sid, new_admin_sid}
     assert revoked_sid not in remaining and idle_sid not in remaining and abs_sid not in remaining
+
+
+def test_change_password_validation_session_invalidation_and_audit(app, client):
+    """Self-service password change enforces auth/CSRF/validation, revokes other sessions, rotates CSRF, and audits."""
+    # Unauthenticated access is blocked; missing CSRF on POST returns 400.
+    assert client.get('/account/password').status_code == 302
+    assert client.post('/account/password', data={}).status_code == 400
+
+    # Sign in regular user on two devices, plus admin on a separate client.
+    assert login(client).status_code == 302
+    other_device = app.test_client()
+    assert login(other_device).status_code == 302
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+
+    assert client.get('/account/password').status_code == 200
+    with client.session_transaction() as sess:
+        old_csrf = sess['_csrf']
+
+    # Validation failures return HTTP 400 without changing the password or revoking other sessions.
+    for payload in (
+        {'current_password': 'WrongPassword!1', 'new_password': 'NewStrongPass!2026', 'confirm_password': 'NewStrongPass!2026'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'short', 'confirm_password': 'short'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'WeakPassword1234', 'confirm_password': 'WeakPassword1234'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'NewStrongPass!2026', 'confirm_password': 'DifferentPass!2026'},
+        {'current_password': 'CyberDeskUser!2026', 'new_password': 'CyberDeskUser!2026', 'confirm_password': 'CyberDeskUser!2026'},
+    ):
+        assert post(client, '/account/password', payload).status_code == 400
+    assert other_device.get('/my-reports').status_code == 200
+
+    # Valid password change succeeds, redirects to /sessions, rotates CSRF, and revokes other_device only.
+    res = post(client, '/account/password', {
+        'current_password': 'CyberDeskUser!2026',
+        'new_password': 'NewStrongPass!2026',
+        'confirm_password': 'NewStrongPass!2026',
+    })
+    assert res.status_code == 302
+    assert res.headers['Location'].endswith('/sessions')
+
+    with client.session_transaction() as sess:
+        assert sess['_csrf'] != old_csrf
+
+    # Current session stays signed in, other_device is immediately revoked, admin is unaffected.
+    sessions_html = client.get('/sessions').text
+    assert 'Password updated. Terminated 1 other active session(s).' in sessions_html
+    assert other_device.get('/my-reports').status_code == 302
+    assert admin_client.get('/sessions').status_code == 200
+
+    # Old password no longer authenticates; new password does.
+    fresh_client = app.test_client()
+    assert login(fresh_client, 'user', 'CyberDeskUser!2026').status_code == 401
+    assert login(fresh_client, 'user', 'NewStrongPass!2026').status_code == 302
+
+    # Audit log records the password change.
+    assert 'Password changed' in admin_client.get('/admin/audit').text
