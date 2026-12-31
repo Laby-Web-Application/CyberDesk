@@ -801,3 +801,15 @@ def test_author_can_withdraw_own_pending_report_only(app, client):
     with app.app_context(), database() as db:
         assert db.one('SELECT id FROM reports WHERE id=4') is None
         assert db.one("SELECT COUNT(*) AS n FROM audit_events WHERE actor='user' AND event='Usunięto zgłoszenie' AND report_id=4")['n'] == 1
+
+
+def test_admin_pending_badge_visible_on_all_pages(app, client):
+    """Admins see the live pending-moderation sidebar badge across non-listing pages too; regular users never see it."""
+    assert login(client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    for path in ('/', '/admin', '/admin/audit', '/sessions', '/account/password', '/reports/1'):
+        html = client.get(path).text
+        assert '<span class="nav-count">3</span>' in html
+
+    user_client = app.test_client()
+    assert login(user_client).status_code == 302
+    assert 'nav-count' not in user_client.get('/sessions').text
