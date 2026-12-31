@@ -58,6 +58,9 @@
       {# `url_for(mode)` resolves to `/login` or `/register` dynamically. #}
       <form method="post" action="{{ url_for(mode) }}" class="stack-form">
         {{ csrf() }}
+        {% if mode=='login' and next_url %}
+          <input type="hidden" name="next" value="{{ next_url }}">
+        {% endif %}
 
         <div>
           <label for="username">{{ t('auth.username_label') }}</label>

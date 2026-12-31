@@ -128,7 +128,7 @@
         {% elif not g.user %}
           <div class="inline-info">
             {{ icon('login') }}
-            <span><a href="{{ url_for('login') }}">{{ t('report.login_to_comment_link') }}</a>{{ '' if lang=='pl' else ' ' }}{{ t('report.login_to_comment_rest') }}</span>
+            <span><a href="{{ url_for('login', next=request.full_path.rstrip('?')) }}">{{ t('report.login_to_comment_link') }}</a>{{ '' if lang=='pl' else ' ' }}{{ t('report.login_to_comment_rest') }}</span>
           </div>
         {% endif %}
       </section>
