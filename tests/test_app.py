@@ -813,3 +813,92 @@ def test_admin_pending_badge_visible_on_all_pages(app, client):
     user_client = app.test_client()
     assert login(user_client).status_code == 302
     assert 'nav-count' not in user_client.get('/sessions').text
+
+
+def test_admin_report_export_csv_formula_neutralization_and_json(app, client):
+    """Admin CSV/JSON export enforces RBAC, neutralizes spreadsheet formulas in CSV, honors filters, and audits exports."""
+    import csv
+    import io
+    import json
+
+    # Unauthenticated -> 302; regular user -> 403.
+    assert client.get('/admin/export/csv').status_code == 302
+    assert login(client).status_code == 302
+    assert client.get('/admin/export/csv').status_code == 403
+    assert client.get('/admin/export/json').status_code == 403
+
+    # Seed a report containing spreadsheet formula payloads in title and description.
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    assert admin_client.get('/admin/export/xml').status_code == 404
+    assert post(admin_client, '/add_report', {
+        'title': "=CMD|' /C calc'!A0",
+        'description': '@SUM(1+1) formula test payload',
+        'severity': 'Krytyczna',
+    }).status_code == 302
+
+    # CSV export neutralizes leading formula characters and sets attachment headers.
+    csv_res = admin_client.get('/admin/export/csv?severity=Krytyczna')
+    assert csv_res.status_code == 200
+    assert csv_res.mimetype == 'text/csv'
+    assert 'attachment; filename="cyberdesk-reports.csv"' in csv_res.headers['Content-Disposition']
+    rows = list(csv.DictReader(io.StringIO(csv_res.text)))
+    assert all(r['severity'] == 'Krytyczna' for r in rows)
+    formula_row = next(r for r in rows if "CMD|' /C calc'!A0" in r['title'])
+    assert formula_row['title'].startswith("'=")
+    assert formula_row['description'].startswith("'@")
+
+    # JSON export returns valid JSON with raw unmutated values and honors moderation filter.
+    json_res = admin_client.get('/admin/export/json?moderation=pending')
+    assert json_res.status_code == 200
+    assert json_res.mimetype == 'application/json'
+    assert 'attachment; filename="cyberdesk-reports.json"' in json_res.headers['Content-Disposition']
+    data = json.loads(json_res.text)
+    assert len(data) == 3 and all(item['approved'] is False for item in data)
+
+    # Both exports are recorded in the admin audit log.
+    audit_text = admin_client.get('/admin/audit').text
+    assert 'Reports exported' in audit_text
+    assert 'CSV (' in audit_text and 'JSON (3)' in audit_text
+
+
+def test_admin_audit_export_csv_and_json(app, client):
+    """Admin audit log export enforces RBAC, neutralizes CSV formulas, honors filters, and records export events."""
+    import csv
+    import io
+    import json
+
+    assert client.get('/admin/audit/export/csv').status_code == 302
+    assert login(client).status_code == 302
+    assert client.get('/admin/audit/export/csv').status_code == 403
+    assert client.get('/admin/audit/export/json').status_code == 403
+
+    admin_client = app.test_client()
+    assert login(admin_client, 'admin', 'CyberDeskAdmin!2026').status_code == 302
+    assert admin_client.get('/admin/audit/export/xml').status_code == 404
+
+    with app.app_context(), database() as db:
+        db.execute(
+            "INSERT INTO audit_events (actor, event, report_id, detail) VALUES (%s, %s, %s, %s)",
+            ('attacker', 'Usunięto zgłoszenie', 7, "=HYPERLINK('http://evil.example')"),
+        )
+
+    csv_res = admin_client.get('/admin/audit/export/csv?q=attacker')
+    assert csv_res.status_code == 200
+    assert csv_res.mimetype == 'text/csv'
+    assert 'attachment; filename="cyberdesk-audit.csv"' in csv_res.headers['Content-Disposition']
+    rows = list(csv.DictReader(io.StringIO(csv_res.text)))
+    assert len(rows) == 1
+    assert rows[0]['report_code'] == 'CD-007'
+    assert rows[0]['detail'].startswith("'=")
+
+    json_res = admin_client.get('/admin/audit/export/json?event=Usuni%C4%99to+zg%C5%82oszenie')
+    assert json_res.status_code == 200
+    assert json_res.mimetype == 'application/json'
+    assert 'attachment; filename="cyberdesk-audit.json"' in json_res.headers['Content-Disposition']
+    data = json.loads(json_res.text)
+    assert len(data) == 1 and data[0]['actor'] == 'attacker' and data[0]['report_code'] == 'CD-007'
+
+    audit_text = admin_client.get('/admin/audit').text
+    assert 'Audit log exported' in audit_text
+    assert 'CSV (1)' in audit_text and 'JSON (1)' in audit_text

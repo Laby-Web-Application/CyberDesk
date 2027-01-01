@@ -17,9 +17,12 @@ Architecture inside this file:
   10. WSGI Entrypoint : Top-level `app` object loaded by Gunicorn (`app:app`).
 """
 
+import csv
 import functools
 import hashlib
 import hmac
+import io
+import json
 import os
 import re
 import secrets
@@ -33,7 +36,7 @@ from zoneinfo import ZoneInfo
 import click
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from flask import Flask, abort, current_app, flash, g, has_request_context, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, has_request_context, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -494,6 +497,24 @@ def audit(db, event, rid=None, detail='', actor=None):
     )
 
 
+def csv_safe_cell(value):
+    """Neutralize spreadsheet formula injection (CSV/DDE) for exported cells."""
+    text = '' if value is None else str(value)
+    if text and (text.lstrip(' \t\r\n')[:1] in ('=', '+', '-', '@') or text[:1] in ('\t', '\r')):
+        return "'" + text
+    return text
+
+
+def iso_timestamp(value):
+    """Normalize a database timestamp to an ISO-8601 UTC string for exports."""
+    if not value:
+        return ''
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).isoformat()
+
+
 def report_values():
     """Validate and extract report form inputs server-side (never trust HTML `required`)."""
     title, description = request.form.get('title', '').strip(), request.form.get('description', '').strip()
@@ -786,21 +807,14 @@ def create_app(test_config=None):
     # 5. REPORT LISTING, FILTERING & PAGINATION ENGINE
     # ==========================================================================
 
-    def listing(scope):
-        """Shared query builder for `/`, `/my-reports`, and `/admin`.
-
-        Instead of duplicating SQL and pagination logic across three routes,
-        this helper scopes the query dynamically:
-          - 'all'   : Only publicly approved reports (`r.approved = TRUE`).
-          - 'mine'  : All reports authored by the logged-in user (including pending).
-          - 'admin' : Filtered by `?moderation=pending|approved|all`.
-        """
+    def report_filter_clause(scope, default_moderation='pending'):
+        """Build a parameterized SQL WHERE clause for report listing and admin exports."""
         conditions, params = [], []
         if scope == 'mine':
             conditions.append('r.author=%s')
             params.append(g.user['username'])
         elif scope == 'admin':
-            moderation = request.args.get('moderation', 'pending')
+            moderation = request.args.get('moderation', default_moderation)
             if moderation in ('pending', 'approved'):
                 conditions.append('r.approved=%s')
                 params.append(moderation == 'approved')
@@ -825,7 +839,18 @@ def create_app(test_config=None):
                 conditions.append('r.' + name + '=%s')
                 params.append(value)
 
-        where = ' AND '.join(conditions) or '1=1'
+        return ' AND '.join(conditions) or '1=1', params
+
+    def listing(scope):
+        """Shared query builder for `/`, `/my-reports`, and `/admin`.
+
+        Instead of duplicating SQL and pagination logic across three routes,
+        this helper scopes the query dynamically:
+          - 'all'   : Only publicly approved reports (`r.approved = TRUE`).
+          - 'mine'  : All reports authored by the logged-in user (including pending).
+          - 'admin' : Filtered by `?moderation=pending|approved|all`.
+        """
+        where, params = report_filter_clause(scope)
         # `type=int` safely falls back to 1 if someone visits `/?page=abc`.
         page = max(1, request.args.get('page', 1, type=int))
 
@@ -857,7 +882,73 @@ def create_app(test_config=None):
             args['page'] = n
             return url_for(request.endpoint, **args)
 
-        return render_template('index.html', scope=scope, reports=reports, stats=stats, total=total, page=page, pages=pages, page_url=page_url)
+        def export_url(fmt):
+            """Build an admin export URL preserving active moderation/search/filter params."""
+            args = {k: v for k, v in request.args.items() if k in ('moderation', 'q', 'severity', 'status') and v}
+            args.setdefault('moderation', 'pending')
+            return url_for('export_reports', fmt=fmt, **args)
+
+        return render_template('index.html', scope=scope, reports=reports, stats=stats, total=total, page=page, pages=pages, page_url=page_url, export_url=export_url)
+
+    @app.get('/admin/export/<fmt>')
+    @admin_required
+    def export_reports(fmt):
+        """Export filtered reports as CSV (with formula-injection defense) or JSON (admin only)."""
+        if fmt not in ('csv', 'json'):
+            abort(404)
+        where, params = report_filter_clause('admin', default_moderation='all')
+        with database() as db:
+            # nosec B608: `where` joins only hardcoded fragments; user input is bound in `params`.
+            rows = db.all(
+                'SELECT id, author, title, description, severity, status, approved, created_at, updated_at '
+                'FROM reports r WHERE ' + where + ' ORDER BY r.created_at DESC, r.id DESC',  # nosec B608
+                params,
+            )
+            audit(db, 'Wyeksportowano zgłoszenia', detail=f'{fmt.upper()} ({len(rows)})')
+
+        if fmt == 'json':
+            payload = [
+                {
+                    'id': row['id'],
+                    'code': f"CD-{row['id']:03d}",
+                    'author': row['author'],
+                    'title': row['title'],
+                    'description': row['description'],
+                    'severity': row['severity'],
+                    'status': row['status'],
+                    'approved': bool(row['approved']),
+                    'created_at': iso_timestamp(row['created_at']),
+                    'updated_at': iso_timestamp(row['updated_at']),
+                }
+                for row in rows
+            ]
+            return Response(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                mimetype='application/json; charset=utf-8',
+                headers={'Content-Disposition': 'attachment; filename="cyberdesk-reports.json"'},
+            )
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(['id', 'code', 'author', 'title', 'description', 'severity', 'status', 'approved', 'created_at', 'updated_at'])
+        for row in rows:
+            writer.writerow([
+                row['id'],
+                f"CD-{row['id']:03d}",
+                csv_safe_cell(row['author']),
+                csv_safe_cell(row['title']),
+                csv_safe_cell(row['description']),
+                csv_safe_cell(row['severity']),
+                csv_safe_cell(row['status']),
+                'true' if row['approved'] else 'false',
+                iso_timestamp(row['created_at']),
+                iso_timestamp(row['updated_at']),
+            ])
+        return Response(
+            buf.getvalue(),
+            mimetype='text/csv; charset=utf-8',
+            headers={'Content-Disposition': 'attachment; filename="cyberdesk-reports.csv"'},
+        )
 
     @app.get('/')
     def index():
@@ -876,10 +967,8 @@ def create_app(test_config=None):
         """Admin moderation queue filtered by pending, approved, or all."""
         return listing('admin')
 
-    @app.get('/admin/audit')
-    @admin_required
-    def audit_log():
-        """Display filterable, paginated security and moderation events."""
+    def audit_filter_clause():
+        """Build a parameterized SQL WHERE clause for `/admin/audit` and its exports."""
         conditions, params = [], []
         q = request.args.get('q', '').strip()[:100]
         if q:
@@ -892,7 +981,13 @@ def create_app(test_config=None):
             conditions.append('event=%s')
             params.append(event)
 
-        where = ' AND '.join(conditions) or '1=1'
+        return ' AND '.join(conditions) or '1=1', params
+
+    @app.get('/admin/audit')
+    @admin_required
+    def audit_log():
+        """Display filterable, paginated security and moderation events."""
+        where, params = audit_filter_clause()
         per_page = 25
         page = max(1, request.args.get('page', 1, type=int))
 
@@ -912,6 +1007,11 @@ def create_app(test_config=None):
             args['page'] = n
             return url_for('audit_log', **args)
 
+        def export_url(fmt):
+            """Build an audit export URL preserving active search/event filters."""
+            args = {k: v for k, v in request.args.items() if k in ('q', 'event') and v}
+            return url_for('export_audit_events', fmt=fmt, **args)
+
         return render_template(
             'audit.html',
             events=events,
@@ -920,6 +1020,60 @@ def create_app(test_config=None):
             page=page,
             pages=pages,
             page_url=page_url,
+            export_url=export_url,
+        )
+
+    @app.get('/admin/audit/export/<fmt>')
+    @admin_required
+    def export_audit_events(fmt):
+        """Export filtered audit events as CSV (with formula-injection defense) or JSON (admin only)."""
+        if fmt not in ('csv', 'json'):
+            abort(404)
+        where, params = audit_filter_clause()
+        with database() as db:
+            # nosec B608: `where` joins only hardcoded SQL fragments; user input is bound in `params`.
+            rows = db.all(
+                'SELECT id, actor, event, report_id, detail, created_at '
+                'FROM audit_events WHERE ' + where + ' ORDER BY id DESC',  # nosec B608
+                params,
+            )
+            audit(db, 'Wyeksportowano dziennik', detail=f'{fmt.upper()} ({len(rows)})')
+
+        if fmt == 'json':
+            payload = [
+                {
+                    'id': row['id'],
+                    'actor': row['actor'],
+                    'event': row['event'],
+                    'report_id': row['report_id'],
+                    'report_code': f"CD-{row['report_id']:03d}" if row['report_id'] else None,
+                    'detail': row['detail'],
+                    'created_at': iso_timestamp(row['created_at']),
+                }
+                for row in rows
+            ]
+            return Response(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                mimetype='application/json; charset=utf-8',
+                headers={'Content-Disposition': 'attachment; filename="cyberdesk-audit.json"'},
+            )
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(['id', 'created_at', 'actor', 'event', 'report_code', 'detail'])
+        for row in rows:
+            writer.writerow([
+                row['id'],
+                iso_timestamp(row['created_at']),
+                csv_safe_cell(row['actor']),
+                csv_safe_cell(row['event']),
+                f"CD-{row['report_id']:03d}" if row['report_id'] else '',
+                csv_safe_cell(row['detail']),
+            ])
+        return Response(
+            buf.getvalue(),
+            mimetype='text/csv; charset=utf-8',
+            headers={'Content-Disposition': 'attachment; filename="cyberdesk-audit.csv"'},
         )
 
     # ==========================================================================
