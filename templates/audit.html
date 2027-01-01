@@ -31,7 +31,10 @@
         <h2>{{ t('audit.list_heading') }} <span class="count">{{ total }}</span></h2>
         <p>{{ t('audit.list_sub') }}</p>
       </div>
-      <span class="muted small">{{ t('index.newest_first') }}</span>
+      <div class="pagination-controls">
+        <a class="button button-light button-small" href="{{ export_url('csv') }}">{{ icon('download') }} {{ t('index.export_csv') }}</a>
+        <a class="button button-light button-small" href="{{ export_url('json') }}">{{ icon('download') }} {{ t('index.export_json') }}</a>
+      </div>
     </div>
 
     <form method="get" class="filters" aria-label="{{ t('audit.filters_aria') }}">

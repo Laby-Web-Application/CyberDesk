@@ -91,7 +91,14 @@
              else t('index.list_sub_all') }}
         </p>
       </div>
-      <span class="muted small">{{ t('index.newest_first') }}</span>
+      {% if scope=='admin' %}
+        <div class="pagination-controls">
+          <a class="button button-light button-small" href="{{ export_url('csv') }}">{{ icon('download') }} {{ t('index.export_csv') }}</a>
+          <a class="button button-light button-small" href="{{ export_url('json') }}">{{ icon('download') }} {{ t('index.export_json') }}</a>
+        </div>
+      {% else %}
+        <span class="muted small">{{ t('index.newest_first') }}</span>
+      {% endif %}
     </div>
 
     {# GET Filter Form:

@@ -61,6 +61,8 @@ AUDIT_EVENT_LABELS = {
         'Zmieniono hasło': 'Password changed',
         'Utworzono konto': 'Account created',
         'Odmowa dostępu': 'Access denied',
+        'Wyeksportowano zgłoszenia': 'Reports exported',
+        'Wyeksportowano dziennik': 'Audit log exported',
     },
     'pl': {
         'Dodano zgłoszenie': 'Dodano zgłoszenie',
@@ -81,6 +83,8 @@ AUDIT_EVENT_LABELS = {
         'Zmieniono hasło': 'Zmieniono hasło',
         'Utworzono konto': 'Utworzono konto',
         'Odmowa dostępu': 'Odmowa dostępu',
+        'Wyeksportowano zgłoszenia': 'Wyeksportowano zgłoszenia',
+        'Wyeksportowano dziennik': 'Wyeksportowano dziennik',
     },
 }
 
@@ -151,6 +155,8 @@ TRANSLATIONS = {
         'index.list_sub_admin': 'Authors can see their own entries before approval. Publication is decided by an administrator.',
         'index.list_sub_all': 'Stay up to date with project security.',
         'index.newest_first': 'Newest first',
+        'index.export_csv': 'Export CSV',
+        'index.export_json': 'Export JSON',
         'index.filters_aria': 'Report filters',
         'index.search_label': 'Search reports',
         'index.search_placeholder': 'Search by title or description…',
@@ -470,6 +476,8 @@ TRANSLATIONS = {
         'index.list_sub_admin': 'Autorzy widzą własne wpisy przed akceptacją. Publikacja jest decyzją administratora.',
         'index.list_sub_all': 'Bądź na bieżąco z bezpieczeństwem projektu.',
         'index.newest_first': 'Najnowsze jako pierwsze',
+        'index.export_csv': 'Eksport CSV',
+        'index.export_json': 'Eksport JSON',
         'index.filters_aria': 'Filtry zgłoszeń',
         'index.search_label': 'Szukaj zgłoszeń',
         'index.search_placeholder': 'Szukaj po tytule lub opisie…',
