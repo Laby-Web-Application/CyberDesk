@@ -259,11 +259,26 @@ Rules are explicitly tuned in `.zap/rules.tsv`:
 After a PR passes all 6 CI gates, merges to `main`, and receives manual reviewer approval in the GitHub `production` environment, `deploy.yml` rolls out the new image via SSM Run Command (one EC2 instance at a time) and runs a live smoke test against `https://app.cyberdesk.com.pl/health`.
 
 In addition to CI/CD checks, the live production endpoint (`https://app.cyberdesk.com.pl`) was externally audited after L7/L8 hardening:
-- **HTTP Security Headers (SecurityHeaders.com):** Verified presence and strictness of `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Cross-Origin-Resource-Policy`.
-- **TLS Configuration (Qualys SSL Labs):** Verified ALB TLS termination using `ELBSecurityPolicy-TLS13-1-2-2021-06` (TLS 1.2/1.3 only, modern cipher suites, valid ACM certificate, HSTS enabled).
+- **HTTP Security Headers (SecurityHeaders.com — Grade `A+`):** Verified presence and strictness of `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Cross-Origin-Resource-Policy`.
+- **TLS Configuration (Qualys SSL Labs — Grade `A+` on both ALB nodes):** Verified ALB TLS termination using `ELBSecurityPolicy-TLS13-1-2-2021-06` (TLS 1.2/1.3 only, modern cipher suites, valid ACM certificate, HSTS enabled).
 - **AWS Runtime Controls:** Verified WAFv2 association on the ALB (AWS Managed Common, SQLi, KnownBadInputs, IP Reputation, Anonymous IP, and 1000 req/5min rate limit), CloudWatch log groups for WAF and VPC Flow Logs (`REJECT` traffic), and RDS SSL enforcement (`rds.force_ssl = 1`).
 
-> **Note on Visual Evidence:** Screenshots from SecurityHeaders.com, SSL Labs, GitHub Actions CI runs, and the upcoming L9 broad security testing campaign can be linked in this section (e.g., under `docs/screenshots/`) as graphical verification artifacts.
+### External Security Audits & Live AWS WAFv2 Telemetry
+
+#### HTTP Security Headers — SecurityHeaders.com (Grade A+)
+![SecurityHeaders.com Grade A+ for app.cyberdesk.com.pl](docs/screenshots/validation/01-securityheaders-a-plus.png)
+
+#### TLS Configuration — Qualys SSL Labs (Grade A+ on Both ALB Nodes)
+![Qualys SSL Labs Grade A+ for app.cyberdesk.com.pl](docs/screenshots/validation/02-ssllabs-a-plus.png)
+
+#### AWS WAFv2 Traffic Summary & Threat Insights (`CyberDesk-web-acl`)
+![AWS WAFv2 Traffic Summary](docs/screenshots/validation/03-waf-traffic-summary.png)
+
+#### AWS WAFv2 Sequential Rule Evaluation Flow
+![AWS WAFv2 Rule Activity Flow](docs/screenshots/validation/04-waf-rule-activity.png)
+
+#### AWS WAFv2 Managed Rules & Anti-DDoS Rate Limit Configuration
+![AWS WAFv2 Managed Rules](docs/screenshots/validation/05-waf-managed-rules.png)
 
 ---
 

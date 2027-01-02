@@ -19,7 +19,25 @@ CyberDesk models a real-world **Vulnerability Disclosure & Triage Portal** with 
 - **Authenticated Users** can submit new vulnerability reports (which enter a private **pending moderation** queue invisible to other users), edit their own reports (editing an already-approved report automatically returns it to moderation), withdraw their own unapproved drafts, post and delete their own comments on approved reports, change their password on `/account/password`, and monitor or remotely revoke their active login sessions on `/sessions`.
 - **Administrators** see a persistent live pending-moderation count badge across all pages, review and approve pending reports on `/admin`, transition report workflow statuses (`New` → `Under Review` → `Fixed`), moderate any report or comment (cascading comment cleanup on report deletion), revoke any user's active sessions globally, search/filter/paginate the security audit log on `/admin/audit`, and export filtered reports or audit logs to **formula-safe CSV** or **JSON**.
 
-> **UI Screenshots:** Visual captures of the Report Center, Report Detail view, Admin Moderation Queue, Audit Log, and Session Manager can be placed under `docs/screenshots/` and linked here.
+### Application Tour
+
+#### Report Center — Published Vulnerability Feed (`/`)
+![CyberDesk Report Center](docs/screenshots/readme/01-report-center.png)
+
+#### Report Detail & Discussion (`/reports/<id>`)
+![CyberDesk Report Detail](docs/screenshots/readme/02-report-detail.png)
+
+#### Admin Moderation Queue & CSV/JSON Exports (`/admin`)
+![CyberDesk Admin Moderation Panel](docs/screenshots/readme/03-admin-moderation.png)
+
+#### Security Audit Log (`/admin/audit`)
+![CyberDesk Security Audit Log](docs/screenshots/readme/04-audit-log.png)
+
+#### Active Session Monitoring & Remote Kill-Switch (`/sessions`)
+![CyberDesk Active Session Monitoring](docs/screenshots/readme/05-active-sessions.png)
+
+#### Self-Service Password Rotation (`/account/password`)
+![CyberDesk Change Password](docs/screenshots/readme/06-change-password.png)
 
 ---
 
