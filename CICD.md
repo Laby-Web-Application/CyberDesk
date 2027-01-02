@@ -68,6 +68,9 @@ Triggered on every `pull_request` to `main`, every `push` to `main`, and manual 
 
 Jobs 5 and 6 declare `needs: test` so broken code fails fast without wasting runner minutes building containers or spinning up PostgreSQL.
 
+#### Live CI Run — All Six Gates Passing
+![GitHub Actions CI — 6 Blocking Gates Green](docs/screenshots/cicd/01-ci-gates-green.png)
+
 ---
 
 ## 3. Continuous Deployment & Zero-Downtime Rollout (`.github/workflows/deploy.yml` & `infra/rollout.sh`)
@@ -102,6 +105,9 @@ Unlike CI, the deployment workflow uses `concurrency: cancel-in-progress: false`
    - Polls invocation status and prints each instance's `cyberdesk-deploy.sh` stdout into the GitHub Actions log for auditing.
 8. **End-to-End Public HTTPS Smoke Test:**
    - Polls `https://<APP_DOMAIN>/health` (up to 40 attempts × 15s) through Route 53 → AWS WAFv2 → ALB (TLS 1.2+) → EC2 Gunicorn → RDS PostgreSQL until the response body is exactly `{"status":"ok"}`.
+
+#### Live Production Deployment with Manual Approval Gate
+![GitHub Actions Deploy — Manual Production Approval](docs/screenshots/cicd/02-deploy-production-approval.png)
 
 ---
 
